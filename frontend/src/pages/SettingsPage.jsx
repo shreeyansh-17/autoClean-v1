@@ -14,12 +14,16 @@ import {
   CheckCircle2,
   AlertCircle,
   Folder,
+  Sun,
+  Moon,
 } from 'lucide-react'
 import PyWebViewTest from '../components/PyWebViewTest/PyWebViewTest'
 import { getSettings, saveSettings } from '../services/pywebview'
+import { useTheme } from '../context/ThemeContext'
 import styles from './SettingsPage.module.css'
 
 function SettingsPage() {
+  const { theme, toggleTheme, isDark } = useTheme()
   const [activeTab, setActiveTab] = useState('general')
   const [showApiKey, setShowApiKey] = useState(false)
   const [apiKey, setApiKey] = useState('')
@@ -152,11 +156,21 @@ function SettingsPage() {
                     <div className={styles.settingDesc}>Select color mode for desktop interface.</div>
                   </div>
                   <div className={styles.themeToggleGroup}>
-                    <button className={[styles.themeBtn, styles.themeBtnActive].join(' ')}>
-                      Dark Mode
+                    <button
+                      className={[styles.themeBtn, !isDark ? styles.themeBtnActive : ''].join(' ')}
+                      onClick={() => !isDark ? null : toggleTheme()}
+                      title="Switch to Light Mode"
+                    >
+                      <Sun size={14} strokeWidth={1.75} />
+                      Light Mode
                     </button>
-                    <button className={styles.themeBtn} disabled style={{ opacity: 0.5 }}>
-                      Light (Soon)
+                    <button
+                      className={[styles.themeBtn, isDark ? styles.themeBtnActive : ''].join(' ')}
+                      onClick={() => isDark ? null : toggleTheme()}
+                      title="Switch to Dark Mode"
+                    >
+                      <Moon size={14} strokeWidth={1.75} />
+                      Dark Mode
                     </button>
                   </div>
                 </div>

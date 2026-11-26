@@ -10,27 +10,30 @@ import ReportsPage from './pages/ReportsPage'
 import SettingsPage from './pages/SettingsPage'
 import NotFoundPage from './pages/NotFoundPage'
 import { DatasetProvider } from './context/DatasetContext'
+import { ThemeProvider } from './context/ThemeContext'
 import './styles/App.css'
 
 function App() {
   return (
-    <BrowserRouter>
-      <DatasetProvider>
-        <Routes>
-          <Route path="/" element={<DashboardLayout />}>
-            <Route index element={<DashboardPage />} />
-            <Route path="upload" element={<UploadPage />} />
-            <Route path="profiling" element={<ProfilingPage />} />
-            <Route path="recommendations" element={<RecommendationsPage />} />
-            <Route path="results" element={<ResultsPage />} />
-            <Route path="history" element={<HistoryPage />} />
-            <Route path="reports" element={<ReportsPage />} />
-            <Route path="settings" element={<SettingsPage />} />
-            <Route path="*" element={<NotFoundPage />} />
-          </Route>
-        </Routes>
-      </DatasetProvider>
-    </BrowserRouter>
+    <ThemeProvider>
+      <BrowserRouter>
+        <DatasetProvider>
+          <Routes>
+            <Route path="/" element={<DashboardLayout />}>
+              <Route index element={<DashboardPage />} />
+              <Route path="upload" element={<UploadPage />} />
+              <Route path="profiling" element={<ProfilingPage />} />
+              <Route path="recommendations" element={<RecommendationsPage />} />
+              <Route path="results" element={<ResultsPage />} />
+              <Route path="history" element={<HistoryPage />} />
+              <Route path="reports" element={<ReportsPage />} />
+              <Route path="settings" element={<SettingsPage />} />
+              <Route path="*" element={<NotFoundPage />} />
+            </Route>
+          </Routes>
+        </DatasetProvider>
+      </BrowserRouter>
+    </ThemeProvider>
   )
 }
 

@@ -67,6 +67,44 @@
   --transition: 150ms cubic-bezier(0.4,0,0.2,1);
 }
 
+/* ── Light Theme ────────────────────────────────────── */
+:root[data-theme="light"] {
+  --bg-base:        #f4f4f8;
+  --bg-surface:     #ffffff;
+  --bg-elevated:    #f0f0f6;
+  --bg-overlay:     #e8e8f0;
+  --bg-hover:       #e0e0ec;
+
+  --border-subtle:  #e2e2ee;
+  --border-default: #d4d4e4;
+  --border-strong:  #b8b8d0;
+
+  --text-primary:   #1a1a2e;
+  --text-secondary: #4a4a6a;
+  --text-muted:     #8888a8;
+  --text-inverse:   #f4f4f8;
+
+  --accent-purple:  #6c5ce7;
+  --accent-blue:    #4a7cf7;
+  --accent-cyan:    #0ea5e9;
+  --accent-green:   #10b981;
+  --accent-yellow:  #f59e0b;
+  --accent-orange:  #f97316;
+  --accent-red:     #ef4444;
+
+  --accent-purple-dim: rgba(108, 92, 231, 0.10);
+  --accent-blue-dim:   rgba(74, 124, 247, 0.10);
+  --accent-green-dim:  rgba(16, 185, 129, 0.10);
+  --accent-red-dim:    rgba(239, 68, 68, 0.10);
+  --accent-yellow-dim: rgba(245, 158, 11, 0.10);
+
+  --sidebar-bg:    #ffffff;
+
+  --shadow-sm:  0 1px 3px rgba(0,0,0,0.08);
+  --shadow-md:  0 4px 12px rgba(0,0,0,0.10);
+  --shadow-lg:  0 8px 24px rgba(0,0,0,0.12);
+}
+
 html, body, #root {
   height: 100%;
   min-height: 100vh;
@@ -75,6 +113,10 @@ html, body, #root {
 body {
   color-scheme: dark;
   overflow: hidden; /* dashboard handles its own scroll */
+}
+
+:root[data-theme="light"] body {
+  color-scheme: light;
 }
 
 /* ── Scrollbar ──────────────────────────────────────── */

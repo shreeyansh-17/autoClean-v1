@@ -20,7 +20,7 @@
 .logoText {
   font-size: 15px;
   font-weight: 700;
-  color: #ffffff;
+  color: var(--text-primary);
   letter-spacing: -0.2px;
 }
 
@@ -67,6 +67,27 @@
   color: var(--accent-purple);
   border-left: 2px solid var(--accent-purple);
   padding-left: 8px;
+}
+
+/* Theme toggle button */
+.themeToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+  transition: var(--transition);
+  text-align: left;
+}
+.themeToggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 /* Bottom area: status + user */

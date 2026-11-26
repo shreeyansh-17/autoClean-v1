@@ -8,8 +8,11 @@ import {
   History,
   FileText,
   Settings,
+  Sun,
+  Moon,
 } from 'lucide-react'
 import ConnectionStatus from '../ConnectionStatus/ConnectionStatus'
+import { useTheme } from '../../context/ThemeContext'
 import styles from './Sidebar.module.css'
 
 const navItems = [
@@ -24,6 +27,8 @@ const navItems = [
 ]
 
 function Sidebar() {
+  const { isDark, toggleTheme } = useTheme()
+
   return (
     <aside className={styles.sidebar}>
       {/* Logo */}
@@ -50,8 +55,22 @@ function Sidebar() {
         ))}
       </nav>
 
-      {/* Bottom area: connection status + user badge */}
+      {/* Bottom area: theme toggle + connection status + user badge */}
       <div className={styles.bottomArea}>
+        {/* Theme Toggle */}
+        <button
+          onClick={toggleTheme}
+          title={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+          className={styles.themeToggle}
+        >
+          {isDark ? (
+            <Sun size={15} strokeWidth={1.75} />
+          ) : (
+            <Moon size={15} strokeWidth={1.75} />
+          )}
+          <span>{isDark ? 'Light Mode' : 'Dark Mode'}</span>
+        </button>
+
         <div className={styles.statusRow}>
           <ConnectionStatus />
         </div>
