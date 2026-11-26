@@ -61,9 +61,18 @@ function SettingsPage() {
             setHasExistingKey(true)
             setMaskedKey(cfg.masked_api_key || 'Configured')
           }
-          if (cfg.groq_model) setSelectedModel(cfg.groq_model)
+          const validModels = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
+          if (cfg.groq_model && validModels.includes(cfg.groq_model)) {
+            setSelectedModel(cfg.groq_model)
+          } else {
+            setSelectedModel('openai/gpt-oss-20b')
+          }
           if (typeof cfg.llm_temperature === 'number') setTemperature(cfg.llm_temperature)
           if (cfg.user_data_dir) setUserDataDir(cfg.user_data_dir)
+          if (cfg.csv_encoding) setEncoding(cfg.csv_encoding)
+          if (cfg.csv_delimiter) setDelimiter(cfg.csv_delimiter)
+          if (typeof cfg.csv_has_header === 'boolean') setHasHeader(cfg.csv_has_header)
+          if (typeof cfg.csv_skip_empty === 'boolean') setSkipEmpty(cfg.csv_skip_empty)
         }
       })
       .catch((err) => console.warn('Could not load settings:', err))
@@ -76,6 +85,10 @@ function SettingsPage() {
       const payload = {
         groq_model: selectedModel,
         llm_temperature: temperature,
+        csv_encoding: encoding,
+        csv_delimiter: delimiter,
+        csv_has_header: hasHeader,
+        csv_skip_empty: skipEmpty,
       }
       if (apiKey.trim()) {
         payload.groq_api_key = apiKey.trim()
@@ -326,9 +339,8 @@ function SettingsPage() {
                     className={styles.selectInput}
                   >
                     <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Recommended)</option>
-                    <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile (High Quality)</option>
-                    <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Fastest)</option>
-                    <option value="mixtral-8x7b-32768">mixtral-8x7b-32768 (MoE)</option>
+                    <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (High Quality)</option>
+                    <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b (Fast Reasoning)</option>
                   </select>
                 </div>
               </div>
@@ -390,70 +402,107 @@ function SettingsPage() {
 
           {/* FILE DEFAULTS */}
           {activeTab === 'files' && (
-            <div className="card">
-              <h3 className={styles.cardHeading}>Parser Defaults</h3>
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>Default Character Encoding</div>
-                  <div className={styles.settingDesc}>Fallback charset for plain CSV and text files.</div>
-                </div>
-                <select
-                  value={encoding}
-                  onChange={(e) => setEncoding(e.target.value)}
-                  className={styles.selectInput}
+            <div className={styles.sectionStack}>
+              {saveMessage && (
+                <div
+                  className="card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '12px 16px',
+                    borderColor: saveMessage.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+                    backgroundColor: saveMessage.type === 'success' ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                  }}
                 >
-                  <option value="UTF-8">UTF-8 (Standard)</option>
-                  <option value="UTF-16">UTF-16</option>
-                  <option value="ISO-8859-1">ISO-8859-1 (Latin-1)</option>
-                </select>
+                  {saveMessage.type === 'success' ? (
+                    <CheckCircle2 size={18} color="var(--accent-green)" />
+                  ) : (
+                    <AlertCircle size={18} color="var(--accent-red)" />
+                  )}
+                  <span style={{ fontSize: 13, color: saveMessage.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                    {saveMessage.text}
+                  </span>
+                </div>
+              )}
+
+              <div className="card">
+                <h3 className={styles.cardHeading}>Parser Defaults</h3>
+                <div className={styles.settingRow}>
+                  <div>
+                    <div className={styles.settingLabel}>Default Character Encoding</div>
+                    <div className={styles.settingDesc}>Fallback charset for plain CSV and text files.</div>
+                  </div>
+                  <select
+                    value={encoding}
+                    onChange={(e) => setEncoding(e.target.value)}
+                    className={styles.selectInput}
+                  >
+                    <option value="UTF-8">UTF-8 (Standard)</option>
+                    <option value="UTF-16">UTF-16</option>
+                    <option value="ISO-8859-1">ISO-8859-1 (Latin-1)</option>
+                  </select>
+                </div>
+
+                <div className={styles.settingRow}>
+                  <div>
+                    <div className={styles.settingLabel}>Default CSV Delimiter</div>
+                    <div className={styles.settingDesc}>Column separator when auto-sniff fails.</div>
+                  </div>
+                  <select
+                    value={delimiter}
+                    onChange={(e) => setDelimiter(e.target.value)}
+                    className={styles.selectInput}
+                  >
+                    <option value="comma">Comma (,)</option>
+                    <option value="semicolon">Semicolon (;)</option>
+                    <option value="tab">Tab (\t)</option>
+                    <option value="pipe">Pipe (|)</option>
+                  </select>
+                </div>
+
+                <div className={styles.settingRow}>
+                  <div>
+                    <div className={styles.settingLabel}>Treat First Row as Column Headers</div>
+                    <div className={styles.settingDesc}>Parse the initial line as schema header names.</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={hasHeader}
+                    onClick={() => setHasHeader(!hasHeader)}
+                    className={[styles.toggle, hasHeader ? styles.toggleOn : ''].join(' ')}
+                  >
+                    <span className={styles.toggleThumb} />
+                  </button>
+                </div>
+
+                <div className={styles.settingRow}>
+                  <div>
+                    <div className={styles.settingLabel}>Automatically Drop Blank Lines</div>
+                    <div className={styles.settingDesc}>Omit empty lines from dataset indexing without error.</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={skipEmpty}
+                    onClick={() => setSkipEmpty(!skipEmpty)}
+                    className={[styles.toggle, skipEmpty ? styles.toggleOn : ''].join(' ')}
+                  >
+                    <span className={styles.toggleThumb} />
+                  </button>
+                </div>
               </div>
 
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>Default CSV Delimiter</div>
-                  <div className={styles.settingDesc}>Column separator when auto-sniff fails.</div>
-                </div>
-                <select
-                  value={delimiter}
-                  onChange={(e) => setDelimiter(e.target.value)}
-                  className={styles.selectInput}
-                >
-                  <option value="comma">Comma (,)</option>
-                  <option value="semicolon">Semicolon (;)</option>
-                  <option value="tab">Tab (\t)</option>
-                  <option value="pipe">Pipe (|)</option>
-                </select>
-              </div>
-
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>Treat First Row as Column Headers</div>
-                  <div className={styles.settingDesc}>Parse the initial line as schema header names.</div>
-                </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
                 <button
-                  type="button"
-                  role="switch"
-                  aria-checked={hasHeader}
-                  onClick={() => setHasHeader(!hasHeader)}
-                  className={[styles.toggle, hasHeader ? styles.toggleOn : ''].join(' ')}
+                  className="btn btn-primary"
+                  onClick={handleSaveSettings}
+                  disabled={saving}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 20px' }}
                 >
-                  <span className={styles.toggleThumb} />
-                </button>
-              </div>
-
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>Automatically Drop Blank Lines</div>
-                  <div className={styles.settingDesc}>Omit empty lines from dataset indexing without error.</div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={skipEmpty}
-                  onClick={() => setSkipEmpty(!skipEmpty)}
-                  className={[styles.toggle, skipEmpty ? styles.toggleOn : ''].join(' ')}
-                >
-                  <span className={styles.toggleThumb} />
+                  <Save size={16} strokeWidth={2} />
+                  <span>{saving ? 'Saving...' : 'Save Settings'}</span>
                 </button>
               </div>
             </div>

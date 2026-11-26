@@ -169,6 +169,7 @@ class AutoCleanAPI:
         if has_key:
             masked_key = f"{config.GROQ_API_KEY[:4]}...{config.GROQ_API_KEY[-4:]}" if len(config.GROQ_API_KEY) > 8 else "sk-****"
 
+        user_cfg = config.load_user_settings()
         return {
             "status": "ok",
             "groq_model": config.GROQ_MODEL,
@@ -180,7 +181,11 @@ class AutoCleanAPI:
             "has_groq_api_key": has_key,
             "masked_api_key": masked_key,
             "user_data_dir": str(config.USER_DATA_DIR),
-            "theme": config.load_user_settings().get("theme", "dark"),
+            "theme": user_cfg.get("theme", "dark"),
+            "csv_encoding": user_cfg.get("csv_encoding", "UTF-8"),
+            "csv_delimiter": user_cfg.get("csv_delimiter", "comma"),
+            "csv_has_header": user_cfg.get("csv_has_header", True),
+            "csv_skip_empty": user_cfg.get("csv_skip_empty", True),
         }
 
     def save_settings(self, settings: dict) -> dict:
