@@ -86,6 +86,8 @@ function ResultsPage() {
   } = cleaningResults
 
   const appliedLogs = execution_log.filter((e) => e.status === 'applied')
+  const failedLogs = execution_log.filter((e) => e.status === 'failed')
+  const hasIssues = appliedLogs.length === 0 || failedLogs.length > 0
 
   return (
     <div className={styles.page}>
@@ -136,8 +138,16 @@ function ResultsPage() {
       {/* Status Bar */}
       <div className={['card', styles.statusBar].join(' ')}>
         <div className={styles.statusLead}>
-          <CheckCircle2 size={18} strokeWidth={2} color="var(--accent-green)" />
-          <span>Cleaning Pipeline Completed Successfully</span>
+          {hasIssues ? (
+            <AlertTriangle size={18} strokeWidth={2} color="var(--accent-orange, #f59e0b)" />
+          ) : (
+            <CheckCircle2 size={18} strokeWidth={2} color="var(--accent-green)" />
+          )}
+          <span>
+            {appliedLogs.length > 0
+              ? `Cleaning Completed — ${appliedLogs.length} operation(s) applied${failedLogs.length > 0 ? `, ${failedLogs.length} failed` : ''}`
+              : 'Pipeline Completed — Dataset was already clean or no actions could be applied'}
+          </span>
         </div>
         <div className={styles.statusDivider} />
         <div className={styles.statusItem}>
@@ -158,6 +168,23 @@ function ResultsPage() {
 
       {/* KPI Cards Row */}
       <div className={styles.statsGrid}>
+
+      {/* Warning: failed actions */}
+      {failedLogs.length > 0 && (
+        <div className="card" style={{ gridColumn: '1 / -1', background: 'rgba(245, 158, 11, 0.08)', borderColor: 'rgba(245, 158, 11, 0.3)', padding: '12px 16px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--accent-orange, #f59e0b)', fontSize: 13 }}>
+            <AlertTriangle size={16} strokeWidth={2} style={{ flexShrink: 0, marginTop: 1 }} />
+            <div>
+              <strong>{failedLogs.length} action(s) could not be applied:</strong>
+              <ul style={{ margin: '4px 0 0 0', paddingLeft: 16, lineHeight: 1.6 }}>
+                {failedLogs.map((f, i) => (
+                  <li key={i}><strong>{f.column}</strong> → {f.action}: {f.detail?.error || 'unknown error'}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
         <div className={['card', styles.statCard].join(' ')}>
           <div className={styles.statHeader}>
             <span className={styles.statLabel}>ROWS BEFORE</span>

@@ -127,6 +127,22 @@ def _call_llm(system_prompt: str, user_prompt: str) -> dict:
             if e.status_code == 429 and not last_attempt:
                 time.sleep(2 ** attempt)  # rate limited: back off and retry
                 continue
+            # 400 json_validate_failed: retry once WITHOUT response_format constraint
+            if e.status_code == 400 and not last_attempt:
+                try:
+                    response2 = client.chat.completions.create(
+                        model=config.GROQ_MODEL,
+                        temperature=config.LLM_TEMPERATURE,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    )
+                    return _normalize_plan(_extract_json(response2.choices[0].message.content))
+                except Exception as e2:
+                    last_error = f"Groq API error (retry without response_format): {e2}"
+                    status = getattr(e2, "status_code", status)
+                continue
             break  # 429 on the last attempt, or any other API error (incl. 413): not retryable here
 
         except json.JSONDecodeError as e:

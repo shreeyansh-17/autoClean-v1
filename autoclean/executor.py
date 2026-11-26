@@ -51,17 +51,20 @@ def _drop_rows_if_missing(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.
 
 
 def _numeric_or_raise(df: pd.DataFrame, col: str) -> pd.Series:
-    """Numeric view of a column, refusing if it would destroy non-numeric values.
+    """Numeric view of a column, failing only if >50% of non-null values are non-numeric.
 
-    Coercing a text column would turn every value into NaN, so the imputed
-    result would silently wipe the column. Fail loudly instead (logged as 'failed').
+    Tolerates a minority of footnote/text values (e.g. '1[4]', '$780') by coercing
+    them to NaN. Fails loudly only when the majority would be lost, since imputing
+    a mostly-text column with the mean is meaningless.
     """
     numeric = pd.to_numeric(df[col], errors="coerce")
     lost = int((numeric.isna() & df[col].notna()).sum())
-    if lost:
+    total_non_null = int(df[col].notna().sum())
+    if total_non_null > 0 and lost / total_non_null > 0.5:
         raise ValueError(
-            f"column '{col}' has {lost} non-numeric value(s); mean/median imputation refused "
-            "(use fix_dtype first, or impute_mode / impute_constant)"
+            f"column '{col}' has {lost}/{total_non_null} non-numeric value(s); "
+            "mean/median imputation refused (>50% of data would be lost; "
+            "use fix_dtype first, or impute_mode / impute_constant)"
         )
     return numeric
 
@@ -270,43 +273,69 @@ def _fix_dtype(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, 
 
 
 _UNIT_RE = re.compile(r"^\s*([-+]?\d[\d,]*\.?\d*)\s*([A-Za-z]+)\s*$")
+# Currency prefix pattern and footnote/annotation suffix pattern
+_CURRENCY_PREFIX_RE = re.compile(r"^\s*[$€£¥₹]\s*")
+_FOOTNOTE_SUFFIX_RE = re.compile(r"\s*\[[^\]]*\].*$|\s*[†‡§¶]\s*.*$")
 # unit -> (family, factor to the family's base unit)
 _UNIT_FACTORS = {
     "kg": ("kg", 1.0), "g": ("kg", 0.001), "lb": ("kg", 0.45359237), "lbs": ("kg", 0.45359237),
     "mb": ("GB", 1 / 1024), "gb": ("GB", 1.0), "tb": ("GB", 1024.0),
 }
-_MAX_UNPARSEABLE_FRACTION = 0.05
+_MAX_UNPARSEABLE_FRACTION = 0.15  # raised to 15% to tolerate footnotes / stray text values
+
+
+def _preprocess_value(v: str) -> str:
+    """Strip currency prefixes ($ € £ ¥ ₹), footnote references ([1] [a] †) and thousands commas."""
+    v = _CURRENCY_PREFIX_RE.sub("", v)
+    v = _FOOTNOTE_SUFFIX_RE.sub("", v)
+    v = v.replace(",", "")
+    return v.strip()
 
 
 def _extract_number(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
-    """'8GB' -> 8, '1TB' -> 1024 (GB), '1.37kg' -> 1.37. Known units are converted to one
-    base unit per column (kg, GB); unknown units just keep the number.
+    """'8GB' -> 8, '$780,000,000' -> 780000000, '1.37kg' -> 1.37.
 
-    Refuses (and leaves the column untouched) when more than 5% of values don't fit the
-    plain '<number><unit>' shape, e.g. '128GB SSD', so no information is thrown away.
+    Pre-processing strips leading currency symbols ($ € £ ¥ ₹), trailing
+    footnote references ([1], [a], †) and thousands commas before matching.
+    Known units (kg/g/lb, MB/GB/TB) are normalised to a base unit per column;
+    unknown units keep the numeric part as-is.
+
+    Refuses (and leaves the column untouched) when more than 15% of values
+    still cannot be parsed after pre-processing.
     """
     col = action.column
     s = df[col]
     present = s.notna()
-    parsed = s[present].astype(str).str.extract(_UNIT_RE)
+    cleaned = s[present].astype(str).map(_preprocess_value)
+    parsed = cleaned.str.extract(_UNIT_RE)
     ok = parsed[0].notna()
-    bad = int((~ok).sum())
+
+    # For values that matched no unit (pure numbers after stripping), try bare numeric parse
+    no_unit = ~ok
+    bare_numeric = pd.to_numeric(cleaned[no_unit], errors="coerce")
+    bare_ok = bare_numeric.notna()
+
+    bad = int((~ok & ~bare_ok).sum())
     if present.sum() and bad / present.sum() > _MAX_UNPARSEABLE_FRACTION:
         raise ValueError(
-            f"{bad} of {int(present.sum())} values in '{col}' are not plain '<number><unit>' "
-            "(e.g. contain extra text); extract_number refused to avoid losing information"
+            f"{bad} of {int(present.sum())} values in '{col}' are not parseable numbers "
+            "after stripping currency/footnotes; extract_number refused to avoid losing information"
         )
-    nums = pd.to_numeric(parsed[0].str.replace(",", "", regex=False), errors="coerce")
+
+    # Build result: unit-matched values + bare numeric values
+    nums_unit = pd.to_numeric(parsed[0].str.replace(",", "", regex=False), errors="coerce")
     units = parsed[1].str.lower()
     families = {_UNIT_FACTORS[u][0] for u in units[ok].unique() if u in _UNIT_FACTORS}
     factor = units.map(lambda u: _UNIT_FACTORS[u][1] if u in _UNIT_FACTORS else 1.0)
     if len(families) > 1:
         raise ValueError(f"'{col}' mixes unit families {sorted(families)}; refused")
+
     result = pd.Series(np.nan, index=s.index, dtype="float64")
-    result[present] = (nums * factor).where(ok)
+    result[present[present].index[ok]] = (nums_unit[ok] * factor[ok]).values
+    result[present[present].index[no_unit & bare_ok]] = bare_numeric[bare_ok].values
     df[col] = result
-    unit_label = next(iter(families)) if families else ",".join(sorted(units[ok].unique()))
-    return df, ExecutionLog(unit=unit_label, values_converted=int(ok.sum()), unparseable_set_to_missing=bad)
+    unit_label = next(iter(families)) if families else ("currency/number" if int(ok.sum()) == 0 else ",".join(sorted(units[ok].unique())))
+    return df, ExecutionLog(unit=unit_label, values_converted=int(ok.sum()) + int(bare_ok.sum()), unparseable_set_to_missing=bad)
 
 
 def _no_action(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:

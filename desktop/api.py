@@ -298,8 +298,53 @@ class AutoCleanAPI:
         sep = delim_map.get(delim_name, ",")
 
         # Preserve default auto-sniffing when using default settings
+        # But still check if auto-loading failed due to mixed/non-comma delimiters
         if delim_name == "comma" and has_header and skip_empty:
-            return load_data(str(path))
+            auto_df = load_data(str(path))
+            
+            # Detect if auto_df failed: either only 1 column, or columns 1+ are almost entirely null
+            # while column 0 contains embedded delimiters like '|', ';', or '\t'
+            is_single_col = len(auto_df.columns) == 1
+            other_mostly_null = (
+                len(auto_df.columns) > 1 and
+                bool(auto_df.iloc[:10, 1:].isna().mean().mean() > 0.6)
+            )
+            col0_str = auto_df.iloc[:10, 0].astype(str)
+            has_embedded_sep = bool(
+                (col0_str.str.contains(r"\|").mean() > 0.4) or
+                (col0_str.str.contains(r";").mean() > 0.4) or
+                (col0_str.str.contains(r"\t").mean() > 0.4)
+            )
+
+            if is_single_col or (other_mostly_null and has_embedded_sep):
+                try:
+                    import re
+                    sample_lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                    data_lines = [l for l in sample_lines[1:] if l.strip()][:10]
+                    detected_sep = None
+                    for candidate in ("|", ";", "\t"):
+                        if data_lines and sum(candidate in ln for ln in data_lines) >= len(data_lines) * 0.5:
+                            detected_sep = candidate
+                            break
+                    if detected_sep:
+                        header_line = sample_lines[0].strip() if sample_lines else ""
+                        headers = [h.strip() for h in header_line.split(",")] if "," in header_line else None
+                        # If data lines have trailing commas from mixed-delimiter files, strip them
+                        body_lines = [
+                            re.sub(r",+\s*$", "", ln) if detected_sep in ln else ln
+                            for ln in sample_lines[1:]
+                        ]
+                        return pd.read_csv(
+                            io.StringIO("\n".join(body_lines)),
+                            sep=detected_sep,
+                            header=None,
+                            names=headers,
+                            skip_blank_lines=True,
+                            on_bad_lines="skip",
+                        )
+                except Exception as ex:
+                    log.warning("Delimiter auto-detection re-parse failed: %s", ex)
+            return auto_df
 
         guessed = _detect_encoding(path)
         candidates = []
@@ -567,6 +612,11 @@ class AutoCleanAPI:
 
                 self.session.plan_source = plan_source
                 self.session.llm_error = llm_error
+                # Persist rejected actions for diagnostics / UI display
+                self.session.rejected_actions = [
+                    {"raw": r.get("raw"), "error": str(r.get("error", ""))}
+                    for r in (validation_result.rejected or [])
+                ]
 
                 # Transform valid actions into structured recommendation items
                 recs = []
