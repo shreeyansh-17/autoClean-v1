@@ -17,6 +17,7 @@ Rules:
 from __future__ import annotations
 
 import datetime
+import io
 import json
 import logging
 import math
@@ -33,7 +34,7 @@ import numpy as np
 import pandas as pd
 
 # Existing autoclean backend imports
-from autoclean.loader import load_data, save_data
+from autoclean.loader import load_data, save_data, _detect_encoding
 from autoclean.placeholders import normalize_placeholders
 from autoclean.profiler import profile_dataframe
 from autoclean.row_analyzer import analyze_rows
@@ -284,9 +285,67 @@ class AutoCleanAPI:
     # 3. Dataset Loading & Previews
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _load_csv_with_settings(path: Path) -> pd.DataFrame:
+        """Load a CSV using saved File Defaults (delimiter, encoding, header, skip_empty)."""
+        user_cfg = config.load_user_settings()
+        delim_name = user_cfg.get("csv_delimiter", "comma")
+        has_header = bool(user_cfg.get("csv_has_header", True))
+        skip_empty = bool(user_cfg.get("csv_skip_empty", True))
+        pref_enc = user_cfg.get("csv_encoding", "UTF-8")
+
+        delim_map = {"comma": ",", "semicolon": ";", "tab": "\t", "pipe": "|"}
+        sep = delim_map.get(delim_name, ",")
+
+        # Preserve default auto-sniffing when using default settings
+        if delim_name == "comma" and has_header and skip_empty:
+            return load_data(str(path))
+
+        guessed = _detect_encoding(path)
+        candidates = []
+        for enc in (pref_enc, "utf-8-sig", guessed, "cp1252", "latin-1"):
+            if enc and enc.lower() not in [c.lower() for c in candidates]:
+                candidates.append(enc)
+
+        header_arg = 0 if has_header else None
+        last_error: Exception | None = None
+        for enc in candidates:
+            try:
+                text = path.read_text(encoding=enc)
+                lines = text.splitlines()
+                if skip_empty:
+                    lines = [ln for ln in lines if ln.strip()]
+                if not lines:
+                    raise ValueError("Loaded file contains no data.")
+
+                # Handle mixed-delimiter files (e.g. comma-separated header, pipe-separated rows)
+                if has_header and sep not in lines[0] and "," in lines[0]:
+                    headers = [h.strip() for h in lines[0].split(",")]
+                    body = "\n".join(lines[1:])
+                    return pd.read_csv(
+                        io.StringIO(body),
+                        sep=sep,
+                        header=None,
+                        names=headers,
+                        skip_blank_lines=skip_empty,
+                        on_bad_lines="warn",
+                    )
+
+                return pd.read_csv(
+                    path,
+                    sep=sep,
+                    encoding=enc,
+                    header=header_arg,
+                    skip_blank_lines=skip_empty,
+                    on_bad_lines="warn",
+                )
+            except (UnicodeDecodeError, UnicodeError) as e:
+                last_error = e
+        raise ValueError(f"Could not decode CSV with any supported encoding: {last_error}")
+
     def load_dataset(self, file_path: str) -> dict:
         """
-        Loads dataset using autoclean.loader.load_data.
+        Loads dataset using autoclean.loader.load_data (or saved CSV parser defaults).
         Computes basic metadata, normalizes placeholders, and returns summary info.
         """
         log.info("load_dataset() called for: %s", file_path)
@@ -295,7 +354,10 @@ class AutoCleanAPI:
             raise FileNotFoundError(f"File not found: {file_path}")
 
         try:
-            df = load_data(str(path))
+            if path.suffix.lower() == ".csv":
+                df = self._load_csv_with_settings(path)
+            else:
+                df = load_data(str(path))
             normalized_df, placeholder_counts = normalize_placeholders(df)
 
             self.session.reset()
