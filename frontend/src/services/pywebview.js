@@ -9,7 +9,8 @@ export function isPyWebView() {
   return (
     typeof window !== 'undefined' &&
     typeof window.pywebview !== 'undefined' &&
-    typeof window.pywebview.api !== 'undefined'
+    typeof window.pywebview.api !== 'undefined' &&
+    typeof window.pywebview.api.ping === 'function'
   )
 }
 
