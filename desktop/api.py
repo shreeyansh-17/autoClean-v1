@@ -180,6 +180,7 @@ class AutoCleanAPI:
             "has_groq_api_key": has_key,
             "masked_api_key": masked_key,
             "user_data_dir": str(config.USER_DATA_DIR),
+            "theme": config.load_user_settings().get("theme", "dark"),
         }
 
     def save_settings(self, settings: dict) -> dict:

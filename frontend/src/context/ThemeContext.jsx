@@ -1,9 +1,10 @@
 /**
  * ThemeContext — manages dark / light theme.
- * Persists choice to localStorage so it survives reloads.
- * Also syncs the data-theme attribute on <html> for CSS variable switching.
+ * Persists choice to localStorage (browser) AND %LOCALAPPDATA%\AutoClean\settings.json
+ * via PyWebView so theme preference survives restarts of the packaged .exe.
  */
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useRef } from 'react'
+import { getSettings, saveSettings, isPyWebView } from '../services/pywebview'
 
 const ThemeContext = createContext(null)
 
@@ -17,6 +18,7 @@ export function ThemeProvider({ children }) {
       return 'dark'
     }
   })
+  const userToggledRef = useRef(false)
 
   // Apply data-theme to <html> whenever it changes
   useEffect(() => {
@@ -33,7 +35,36 @@ export function ThemeProvider({ children }) {
     }
   }, [theme])
 
-  const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+  // Sync saved theme from Python settings.json when running in PyWebView
+  useEffect(() => {
+    const syncFromBackend = () => {
+      if (!isPyWebView()) return
+      getSettings()
+        .then((cfg) => {
+          if (userToggledRef.current) return
+          if (cfg && !cfg.__stub && (cfg.theme === 'light' || cfg.theme === 'dark')) {
+            setTheme(cfg.theme)
+          }
+        })
+        .catch(() => {})
+    }
+
+    if (isPyWebView()) {
+      syncFromBackend()
+    } else {
+      window.addEventListener('pywebviewready', syncFromBackend, { once: true })
+      return () => window.removeEventListener('pywebviewready', syncFromBackend)
+    }
+  }, [])
+
+  const toggleTheme = () => {
+    userToggledRef.current = true
+    const next = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    if (isPyWebView()) {
+      saveSettings({ theme: next }).catch(() => {})
+    }
+  }
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, isDark: theme === 'dark' }}>

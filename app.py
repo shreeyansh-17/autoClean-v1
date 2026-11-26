@@ -159,6 +159,8 @@ def main() -> None:
         load_target = str(DIST_DIR / "index.html")
 
     # -- Create the WebView window -------------------------------------------
+    saved_theme = config.load_user_settings().get("theme", "dark")
+    initial_bg = "#f4f4f8" if saved_theme == "light" else "#0d0d14"
     log.info("Creating window: %s (%dx%d)", APP_TITLE, APP_WIDTH, APP_HEIGHT)
 
     window = webview.create_window(
@@ -171,7 +173,7 @@ def main() -> None:
         resizable=True,
         text_select=False,   # professional desktop feel
         confirm_close=False,
-        background_color="#0d0d14",  # match --bg-base so no white flash
+        background_color=initial_bg,
     )
 
     # Give the API a reference to the window so it can call window.evaluate_js
