@@ -40,7 +40,7 @@ export function usePyWebView() {
   const [error, setError] = useState(null)
   const [appInfo, setAppInfo] = useState(null)
 
-  // On mount: probe the bridge and fetch app info.
+  // On mount: probe the bridge and fetch app info (wait for pywebviewready if needed).
   useEffect(() => {
     let cancelled = false
 
@@ -69,7 +69,24 @@ export function usePyWebView() {
       }
     }
 
-    probe()
+    if (isPyWebView()) {
+      probe()
+    } else {
+      const onReady = () => {
+        if (!cancelled) probe()
+      }
+      window.addEventListener('pywebviewready', onReady, { once: true })
+      // Fallback: if running in a plain browser, probe with stub after a short delay
+      const timer = setTimeout(() => {
+        if (!cancelled && !isPyWebView()) probe()
+      }, 1500)
+      return () => {
+        cancelled = true
+        window.removeEventListener('pywebviewready', onReady)
+        clearTimeout(timer)
+      }
+    }
+
     return () => { cancelled = true }
   }, [])
 

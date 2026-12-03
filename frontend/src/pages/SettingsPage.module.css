@@ -118,11 +118,18 @@
 }
 
 .themeBtn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 6px 14px;
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
   border-radius: var(--radius-sm);
+  border: none;
+  background: none;
+  cursor: pointer;
+  transition: var(--transition);
 }
 
 .themeBtnActive {
