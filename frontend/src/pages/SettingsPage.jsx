@@ -3,7 +3,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   FileText,
-  Bell,
   Shield,
   Info,
   Eye,
@@ -20,18 +19,19 @@ import { useTheme } from '../context/ThemeContext'
 import styles from './SettingsPage.module.css'
 
 function SettingsPage() {
-  const { toggleTheme, isDark } = useTheme()
+  const { toggleTheme, isDark, accentColor, setAccentColor } = useTheme()
   const [activeTab, setActiveTab] = useState('general')
   const [showApiKey, setShowApiKey] = useState(false)
   const [apiKey, setApiKey] = useState('')
   const [maskedKey, setMaskedKey] = useState('')
   const [hasExistingKey, setHasExistingKey] = useState(false)
-  const [selectedAccent, setSelectedAccent] = useState('purple')
 
   // General state
-  const [maxPreviewRows, setMaxPreviewRows] = useState(100)
-  const [autoSave, setAutoSave] = useState(true)
-  const [bgProcessing, setBgProcessing] = useState(true)
+  const [maxPreviewRows, setMaxPreviewRows] = useState(10)
+  const [autoSave, setAutoSave] = useState(false)
+
+  // Privacy state
+  const [sendSampleValues, setSendSampleValues] = useState(true)
 
   // AI settings
   const [selectedModel, setSelectedModel] = useState('openai/gpt-oss-20b')
@@ -52,7 +52,7 @@ function SettingsPage() {
   useEffect(() => {
     getSettings()
       .then((cfg) => {
-        if (cfg) {
+        if (cfg && !cfg.__stub) {
           if (cfg.has_groq_api_key) {
             setHasExistingKey(true)
             setMaskedKey(cfg.masked_api_key || 'Configured')
@@ -64,6 +64,11 @@ function SettingsPage() {
             setSelectedModel('openai/gpt-oss-20b')
           }
           if (typeof cfg.llm_temperature === 'number') setTemperature(cfg.llm_temperature)
+          if (typeof cfg.confidence_threshold === 'number') setConfidence(cfg.confidence_threshold)
+          if (typeof cfg.max_preview_rows === 'number') setMaxPreviewRows(cfg.max_preview_rows)
+          if (typeof cfg.auto_save_outputs === 'boolean') setAutoSave(cfg.auto_save_outputs)
+          if (typeof cfg.send_sample_values === 'boolean') setSendSampleValues(cfg.send_sample_values)
+          if (cfg.accent_color) setAccentColor(cfg.accent_color)
           if (cfg.user_data_dir) setUserDataDir(cfg.user_data_dir)
           if (cfg.csv_encoding) setEncoding(cfg.csv_encoding)
           if (cfg.csv_delimiter) setDelimiter(cfg.csv_delimiter)
@@ -72,15 +77,23 @@ function SettingsPage() {
         }
       })
       .catch((err) => console.warn('Could not load settings:', err))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const handleSaveSettings = async () => {
     setSaving(true)
     setSaveMessage(null)
     try {
+      const clampedPreview = Math.max(5, Math.min(200, Number(maxPreviewRows) || 10))
+      setMaxPreviewRows(clampedPreview)
       const payload = {
+        accent_color: accentColor,
+        max_preview_rows: clampedPreview,
+        auto_save_outputs: autoSave,
+        send_sample_values: sendSampleValues,
         groq_model: selectedModel,
         llm_temperature: temperature,
+        confidence_threshold: confidence,
         csv_encoding: encoding,
         csv_delimiter: delimiter,
         csv_has_header: hasHeader,
@@ -125,7 +138,6 @@ function SettingsPage() {
               { key: 'general', label: 'General', icon: SlidersHorizontal },
               { key: 'ai', label: 'AI Configuration', icon: Sparkles },
               { key: 'files', label: 'File Defaults', icon: FileText },
-              { key: 'notifications', label: 'Notifications', icon: Bell },
               { key: 'privacy', label: 'Privacy & Data', icon: Shield },
               { key: 'about', label: 'About', icon: Info },
             ].map(({ key, label, icon: Icon }) => (
@@ -149,6 +161,29 @@ function SettingsPage() {
           {/* GENERAL */}
           {activeTab === 'general' && (
             <div className={styles.sectionStack}>
+              {saveMessage && (
+                <div
+                  className="card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '12px 16px',
+                    borderColor: saveMessage.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+                    backgroundColor: saveMessage.type === 'success' ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                  }}
+                >
+                  {saveMessage.type === 'success' ? (
+                    <CheckCircle2 size={18} color="var(--accent-green)" />
+                  ) : (
+                    <AlertCircle size={18} color="var(--accent-red)" />
+                  )}
+                  <span style={{ fontSize: 13, color: saveMessage.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                    {saveMessage.text}
+                  </span>
+                </div>
+              )}
+
               <div className="card">
                 <h3 className={styles.cardHeading}>Interface Appearance</h3>
                 <div className={styles.settingRow}>
@@ -190,12 +225,13 @@ function SettingsPage() {
                     ].map((c) => (
                       <button
                         key={c.key}
-                        onClick={() => setSelectedAccent(c.key)}
+                        onClick={() => setAccentColor(c.key)}
                         className={[
                           styles.swatch,
-                          selectedAccent === c.key ? styles.swatchActive : '',
+                          accentColor === c.key ? styles.swatchActive : '',
                         ].join(' ')}
                         style={{ background: c.color }}
+                        title={`Use ${c.key} accent`}
                       />
                     ))}
                   </div>
@@ -207,10 +243,12 @@ function SettingsPage() {
                 <div className={styles.settingRow}>
                   <div>
                     <div className={styles.settingLabel}>Max Preview Rows</div>
-                    <div className={styles.settingDesc}>Number of rows rendered in dataset preview tables.</div>
+                    <div className={styles.settingDesc}>Number of rows rendered in dataset preview tables (5–200).</div>
                   </div>
                   <input
                     type="number"
+                    min="5"
+                    max="200"
                     value={maxPreviewRows}
                     onChange={(e) => setMaxPreviewRows(Number(e.target.value))}
                     className={styles.numberInput}
@@ -220,7 +258,7 @@ function SettingsPage() {
                 <div className={styles.settingRow}>
                   <div>
                     <div className={styles.settingLabel}>Auto-Save Cleaned Outputs</div>
-                    <div className={styles.settingDesc}>Automatically save cleaned datasets to disk on finish.</div>
+                    <div className={styles.settingDesc}>Automatically write a &lt;name&gt;_cleaned.csv copy when cleaning finishes.</div>
                   </div>
                   <button
                     type="button"
@@ -232,22 +270,18 @@ function SettingsPage() {
                     <span className={styles.toggleThumb} />
                   </button>
                 </div>
+              </div>
 
-                <div className={styles.settingRow}>
-                  <div>
-                    <div className={styles.settingLabel}>Background Worker Threading</div>
-                    <div className={styles.settingDesc}>Execute heavy pipelines asynchronously in background.</div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={bgProcessing}
-                    onClick={() => setBgProcessing(!bgProcessing)}
-                    className={[styles.toggle, bgProcessing ? styles.toggleOn : ''].join(' ')}
-                  >
-                    <span className={styles.toggleThumb} />
-                  </button>
-                </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={handleSaveSettings}
+                  disabled={saving}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 20px' }}
+                >
+                  <Save size={16} strokeWidth={2} />
+                  <span>{saving ? 'Saving...' : 'Save Settings'}</span>
+                </button>
               </div>
             </div>
           )}
@@ -502,46 +536,66 @@ function SettingsPage() {
             </div>
           )}
 
-          {/* NOTIFICATIONS */}
-          {activeTab === 'notifications' && (
-            <div className="card">
-              <h3 className={styles.cardHeading}>Desktop Alerts</h3>
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>Pipeline Completion Sounds</div>
-                  <div className={styles.settingDesc}>Audible notification when asynchronous cleaning finishes.</div>
-                </div>
-                <button type="button" role="switch" className={[styles.toggle, styles.toggleOn].join(' ')}>
-                  <span className={styles.toggleThumb} />
-                </button>
-              </div>
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>System Tray Badges</div>
-                  <div className={styles.settingDesc}>Show unresolved anomaly counts in desktop system tray.</div>
-                </div>
-                <button type="button" role="switch" className={[styles.toggle, styles.toggleOn].join(' ')}>
-                  <span className={styles.toggleThumb} />
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* PRIVACY */}
           {activeTab === 'privacy' && (
-            <div className="card">
-              <h3 className={styles.cardHeading}>Data Confidentiality & Privacy</h3>
-              <p className={styles.settingDesc} style={{ marginBottom: 16 }}>
-                AutoClean operates on a <strong>local-first architecture</strong>. Dataset rows are never
-                cached remotely or utilized for LLM weight retraining.
-              </p>
-              <div className={styles.settingRow}>
-                <div>
-                  <div className={styles.settingLabel}>Anonymize PII Prior to Profiling</div>
-                  <div className={styles.settingDesc}>Mask sensitive emails, phone numbers, and SSNs.</div>
+            <div className={styles.sectionStack}>
+              {saveMessage && (
+                <div
+                  className="card"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '12px 16px',
+                    borderColor: saveMessage.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+                    backgroundColor: saveMessage.type === 'success' ? 'rgba(34, 197, 94, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                  }}
+                >
+                  {saveMessage.type === 'success' ? (
+                    <CheckCircle2 size={18} color="var(--accent-green)" />
+                  ) : (
+                    <AlertCircle size={18} color="var(--accent-red)" />
+                  )}
+                  <span style={{ fontSize: 13, color: saveMessage.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)' }}>
+                    {saveMessage.text}
+                  </span>
                 </div>
-                <button type="button" role="switch" className={[styles.toggle, styles.toggleOn].join(' ')}>
-                  <span className={styles.toggleThumb} />
+              )}
+
+              <div className="card">
+                <h3 className={styles.cardHeading}>Data Confidentiality & Privacy</h3>
+                <p className={styles.settingDesc} style={{ marginBottom: 16 }}>
+                  AutoClean operates on a <strong>local-first architecture</strong>. Full dataset rows are never
+                  sent to the LLM — only statistical column profiles leave your machine.
+                </p>
+                <div className={styles.settingRow}>
+                  <div>
+                    <div className={styles.settingLabel}>Include Sample Values in AI Prompts</div>
+                    <div className={styles.settingDesc}>
+                      Disable to send only column stats & issue tags to Groq (hides all real cell values).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={sendSampleValues}
+                    onClick={() => setSendSampleValues(!sendSampleValues)}
+                    className={[styles.toggle, sendSampleValues ? styles.toggleOn : ''].join(' ')}
+                  >
+                    <span className={styles.toggleThumb} />
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={handleSaveSettings}
+                  disabled={saving}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 20px' }}
+                >
+                  <Save size={16} strokeWidth={2} />
+                  <span>{saving ? 'Saving...' : 'Save Settings'}</span>
                 </button>
               </div>
             </div>

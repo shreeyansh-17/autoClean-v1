@@ -24,6 +24,9 @@ function UploadPage() {
     isLoadingFile,
     fileError,
     loadDatasetFile,
+    loadDatasetUpload,
+    cleaningOptions,
+    setCleaningOptions,
     runProfiling,
     runGenerateRecommendations,
     isProfiling,
@@ -31,12 +34,26 @@ function UploadPage() {
   } = useDataset()
 
   const [isDragging, setIsDragging] = useState(false)
-  const [autoImpute, setAutoImpute] = useState(true)
-  const [removeDuplicates, setRemoveDuplicates] = useState(true)
-  const [normalizeTypes, setNormalizeTypes] = useState(true)
-  const [aiAssisted, setAiAssisted] = useState(true)
   const [actionError, setActionError] = useState(null)
   const fileInputRef = useRef(null)
+
+  const { autoImpute, removeDuplicates, normalizeTypes, aiAssisted } = cleaningOptions
+  const setOption = (key) => setCleaningOptions((prev) => ({ ...prev, [key]: !prev[key] }))
+
+  const loadBrowserFile = (file) => {
+    return new Promise((resolve, reject) => {
+      if (file.path) {
+        loadDatasetFile(file.path).then(resolve).catch(reject)
+        return
+      }
+      const reader = new FileReader()
+      reader.onload = () => {
+        loadDatasetUpload(file.name, reader.result).then(resolve).catch(reject)
+      }
+      reader.onerror = () => reject(new Error('Could not read dropped file.'))
+      reader.readAsDataURL(file)
+    })
+  }
 
   const handlePickFile = async () => {
     setActionError(null)
@@ -68,11 +85,8 @@ function UploadPage() {
     setIsDragging(false)
     setActionError(null)
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const dropped = e.dataTransfer.files[0]
-      // In electron/pywebview, dropped file has a .path property
-      const filePath = dropped.path || dropped.name
       try {
-        await loadDatasetFile(filePath)
+        await loadBrowserFile(e.dataTransfer.files[0])
       } catch (err) {
         setActionError(err.message || 'Failed to process dropped file.')
       }
@@ -82,10 +96,8 @@ function UploadPage() {
   const handleFileInputChange = async (e) => {
     setActionError(null)
     if (e.target.files && e.target.files.length > 0) {
-      const selected = e.target.files[0]
-      const filePath = selected.path || selected.name
       try {
-        await loadDatasetFile(filePath)
+        await loadBrowserFile(e.target.files[0])
       } catch (err) {
         setActionError(err.message || 'Failed to process selected file.')
       }
@@ -97,10 +109,8 @@ function UploadPage() {
     try {
       // 1. Trigger profiling
       await runProfiling()
-      // 2. Start recommendations in background
-      if (aiAssisted) {
-        runGenerateRecommendations().catch((e) => console.warn('Recs background warning:', e))
-      }
+      // 2. Start recommendations in background respecting toggles
+      runGenerateRecommendations(cleaningOptions).catch((e) => console.warn('Recs background warning:', e))
       navigate('/profiling')
     } catch (err) {
       setActionError(err.message || 'Pipeline startup failed.')
@@ -253,7 +263,7 @@ function UploadPage() {
               type="button"
               role="switch"
               aria-checked={autoImpute}
-              onClick={() => setAutoImpute(!autoImpute)}
+              onClick={() => setOption('autoImpute')}
               className={[styles.toggle, autoImpute ? styles.toggleOn : ''].join(' ')}
             >
               <span className={styles.toggleThumb} />
@@ -271,7 +281,7 @@ function UploadPage() {
               type="button"
               role="switch"
               aria-checked={removeDuplicates}
-              onClick={() => setRemoveDuplicates(!removeDuplicates)}
+              onClick={() => setOption('removeDuplicates')}
               className={[styles.toggle, removeDuplicates ? styles.toggleOn : ''].join(' ')}
             >
               <span className={styles.toggleThumb} />
@@ -289,7 +299,7 @@ function UploadPage() {
               type="button"
               role="switch"
               aria-checked={normalizeTypes}
-              onClick={() => setNormalizeTypes(!normalizeTypes)}
+              onClick={() => setOption('normalizeTypes')}
               className={[styles.toggle, normalizeTypes ? styles.toggleOn : ''].join(' ')}
             >
               <span className={styles.toggleThumb} />
@@ -312,7 +322,7 @@ function UploadPage() {
               type="button"
               role="switch"
               aria-checked={aiAssisted}
-              onClick={() => setAiAssisted(!aiAssisted)}
+              onClick={() => setOption('aiAssisted')}
               className={[styles.toggle, aiAssisted ? styles.toggleOn : ''].join(' ')}
             >
               <span className={styles.toggleThumb} />

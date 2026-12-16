@@ -20,8 +20,17 @@ export function DatasetProvider({ children }) {
   const [recommendations, setRecommendations] = useState([])
   const [planSource, setPlanSource] = useState('llm')
   const [llmError, setLlmError] = useState(null)
+  const [confidenceThreshold, setConfidenceThreshold] = useState(0.75)
   const [isLoadingRecs, setIsLoadingRecs] = useState(false)
   const [recError, setRecError] = useState(null)
+
+  // Upload Cleaning Configuration Options
+  const [cleaningOptions, setCleaningOptions] = useState({
+    autoImpute: true,
+    removeDuplicates: true,
+    normalizeTypes: true,
+    aiAssisted: true,
+  })
 
   // 4. Execution & Results State
   const [cleaningResults, setCleaningResults] = useState(null)
@@ -105,6 +114,37 @@ export function DatasetProvider({ children }) {
     }
   }, [])
 
+  // Load a dataset dropped/picked via HTML5 File API (base64 fallback for WebView2)
+  const loadDatasetUpload = useCallback(async (fileName, contentB64) => {
+    setIsLoadingFile(true)
+    setFileError(null)
+    setProfilingData(null)
+    setRecommendations([])
+    setCleaningResults(null)
+    try {
+      const res = await api.loadDatasetUpload(fileName, contentB64)
+      if (res.status === 'error') {
+        throw new Error(res.error || 'Failed to load uploaded dataset.')
+      }
+      setFileInfo({
+        name: res.file_name,
+        path: res.file_path,
+        format: res.file_format?.toUpperCase(),
+        size_kb: res.file_size_kb,
+        row_count: res.row_count,
+        column_count: res.column_count,
+      })
+      setColumns(res.columns || [])
+      setPreviewRows(res.preview || [])
+      return res
+    } catch (err) {
+      setFileError(err.message)
+      throw err
+    } finally {
+      setIsLoadingFile(false)
+    }
+  }, [])
+
   // Run profiling
   const runProfiling = useCallback(async () => {
     setIsProfiling(true)
@@ -125,17 +165,21 @@ export function DatasetProvider({ children }) {
   }, [])
 
   // Generate recommendations
-  const runGenerateRecommendations = useCallback(async () => {
+  const runGenerateRecommendations = useCallback(async (overrideOptions = null) => {
     setIsLoadingRecs(true)
     setRecError(null)
     try {
-      const startRes = await api.generateRecommendations()
+      const opts = overrideOptions || cleaningOptions
+      const startRes = await api.generateRecommendations(opts)
       if (startRes.status === 'error') {
         throw new Error(startRes.error || 'Could not start recommendation generation.')
       }
       const taskResult = await pollTask(startRes.task_id)
       setPlanSource(taskResult.plan_source || 'llm')
       setLlmError(taskResult.llm_error || null)
+      if (typeof taskResult.confidence_threshold === 'number') {
+        setConfidenceThreshold(taskResult.confidence_threshold)
+      }
       setRecommendations(taskResult.recommendations || [])
       return taskResult
     } catch (err) {
@@ -144,7 +188,7 @@ export function DatasetProvider({ children }) {
     } finally {
       setIsLoadingRecs(false)
     }
-  }, [])
+  }, [cleaningOptions])
 
   // Toggle individual action approval
   const toggleAction = useCallback(async (actionId, approved) => {
@@ -222,6 +266,9 @@ export function DatasetProvider({ children }) {
         isLoadingFile,
         fileError,
         loadDatasetFile,
+        loadDatasetUpload,
+        cleaningOptions,
+        setCleaningOptions,
         profilingData,
         isProfiling,
         profileError,
@@ -229,6 +276,7 @@ export function DatasetProvider({ children }) {
         recommendations,
         planSource,
         llmError,
+        confidenceThreshold,
         isLoadingRecs,
         recError,
         runGenerateRecommendations,

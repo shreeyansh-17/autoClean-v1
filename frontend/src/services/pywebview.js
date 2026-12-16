@@ -157,6 +157,23 @@ export function loadDataset(filePath) {
   return callPython('load_dataset', filePath)
 }
 
+export function loadDatasetUpload(fileName, contentB64) {
+  if (!isPyWebView()) {
+    return browserStub('load_dataset_upload', {
+      status: 'success',
+      file_name: fileName,
+      file_path: fileName,
+      file_format: fileName.split('.').pop() || 'csv',
+      file_size_kb: 12.0,
+      row_count: 20,
+      column_count: 5,
+      columns: ['col1', 'col2'],
+      preview: [],
+    })
+  }
+  return callPython('load_dataset_upload', fileName, contentB64)
+}
+
 export function getDatasetPreview(offset = 0, limit = 50, which = 'original') {
   if (!isPyWebView()) {
     return browserStub('get_dataset_preview', {
@@ -194,14 +211,14 @@ export function profileDataset() {
 // Recommendations & Asynchronous Background Tasks
 // ---------------------------------------------------------------------------
 
-export function generateRecommendations() {
+export function generateRecommendations(options = null) {
   if (!isPyWebView()) {
     return browserStub('generate_recommendations', {
       task_id: 'simulated_task',
       status: 'started',
     })
   }
-  return callPython('generate_recommendations')
+  return callPython('generate_recommendations', options)
 }
 
 export function getTaskStatus(taskId) {

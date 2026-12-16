@@ -16,6 +16,7 @@ Rules:
 
 from __future__ import annotations
 
+import base64
 import datetime
 import io
 import json
@@ -185,6 +186,10 @@ class AutoCleanAPI:
             "masked_api_key": masked_key,
             "user_data_dir": str(config.USER_DATA_DIR),
             "theme": user_cfg.get("theme", "dark"),
+            "accent_color": user_cfg.get("accent_color", "purple"),
+            "max_preview_rows": int(user_cfg.get("max_preview_rows", 10)),
+            "auto_save_outputs": bool(user_cfg.get("auto_save_outputs", False)),
+            "confidence_threshold": float(user_cfg.get("confidence_threshold", 0.75)),
             "csv_encoding": user_cfg.get("csv_encoding", "UTF-8"),
             "csv_delimiter": user_cfg.get("csv_delimiter", "comma"),
             "csv_has_header": user_cfg.get("csv_has_header", True),
@@ -416,7 +421,9 @@ class AutoCleanAPI:
             self.session.placeholder_counts = placeholder_counts
 
             columns = [str(c) for c in df.columns]
-            sample_preview = self.get_dataset_preview(offset=0, limit=10)
+            user_cfg = config.load_user_settings()
+            preview_limit = max(5, min(int(user_cfg.get("max_preview_rows", 10)), 200))
+            sample_preview = self.get_dataset_preview(offset=0, limit=preview_limit)
 
             return {
                 "status": "success",
@@ -431,6 +438,23 @@ class AutoCleanAPI:
             }
         except Exception as e:
             log.error("Failed to load dataset: %s", e, exc_info=True)
+            return {"status": "error", "error": str(e)}
+
+    def load_dataset_upload(self, file_name: str, content_b64: str) -> dict:
+        """
+        Loads a dataset dropped or selected via HTML5 file API (where File.path
+        may be unavailable in WebView2) by decoding base64 content to a local file.
+        """
+        safe_name = Path(file_name or "uploaded.csv").name
+        uploads_dir = config.USER_DATA_DIR / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dest = uploads_dir / safe_name
+        try:
+            raw_b64 = content_b64.split(",", 1)[-1]
+            dest.write_bytes(base64.b64decode(raw_b64))
+            return self.load_dataset(str(dest))
+        except Exception as e:
+            log.error("Failed to load uploaded dataset bytes: %s", e, exc_info=True)
             return {"status": "error", "error": str(e)}
 
     def get_dataset_preview(self, offset: int = 0, limit: int = 50, which: str = "original") -> dict:
@@ -561,13 +585,21 @@ class AutoCleanAPI:
     # 5. AI Recommendations (Groq + Fallback)
     # ------------------------------------------------------------------
 
-    def generate_recommendations(self) -> dict:
+    def generate_recommendations(self, options: dict | None = None) -> dict:
         """
         Asynchronously generates cleaning recommendations using Groq or fallback.
+        Respects UploadPage configuration flags (autoImpute, removeDuplicates,
+        normalizeTypes, aiAssisted).
         Returns a task_id immediately so the UI stays responsive.
         """
         if self.session.original_df is None:
             raise ValueError("No dataset loaded.")
+
+        opts = options if isinstance(options, dict) else {}
+        allow_impute = bool(opts.get("autoImpute", True))
+        allow_dedup = bool(opts.get("removeDuplicates", True))
+        allow_normalize = bool(opts.get("normalizeTypes", True))
+        use_ai = bool(opts.get("aiAssisted", True))
 
         task_id = str(uuid.uuid4())
         self._tasks[task_id] = {"status": "running", "progress": 10, "result": None, "error": None}
@@ -580,45 +612,67 @@ class AutoCleanAPI:
 
                 annotated = self.session.annotated_profile
                 self._tasks[task_id]["progress"] = 30
-
-                # Privacy check: omit sample values if configured
-                llm_input_profile = dict(annotated)
-                if not config.SEND_SAMPLE_VALUES:
-                    llm_input_profile["columns"] = [
-                        {k: v for k, v in c.items() if k != "sample_values"}
-                        for c in llm_input_profile["columns"]
-                    ]
-
-                raw_plan = get_cleaning_plan(llm_input_profile)
-                llm_error = raw_plan.get("error") if isinstance(raw_plan, dict) else "Non-JSON response"
-                self._tasks[task_id]["progress"] = 65
-
                 known_cols = list(self.session.original_df.columns)
-                validation_result = validate_plan(raw_plan, known_cols)
-                plan_source = "llm"
 
-                # Repair pass if rejected actions exist (pruning repaired items from rejected list)
-                if validation_result.rejected and not llm_error:
-                    repair = repair_rejected_actions(llm_input_profile, validation_result.rejected)
-                    if repair.get("actions"):
-                        fixed = validate_plan(repair, known_cols)
-                        still_rejected = list(validation_result.rejected)
-                        for new in fixed.valid_actions:
-                            for i, r in enumerate(still_rejected):
-                                raw = r.get("raw")
-                                if isinstance(raw, dict) and raw.get("action") == new.action:
-                                    del still_rejected[i]
-                                    break
-                        validation_result.valid_actions.extend(fixed.valid_actions)
-                        validation_result.rejected = still_rejected + fixed.rejected
-                        if fixed.valid_actions:
-                            plan_source = "llm+repair"
-
-                # Fallback to rule-based plan if LLM failed
-                if config.FALLBACK_ON_LLM_FAILURE and (llm_error or not validation_result.valid_actions):
+                if not use_ai:
                     fallback_plan = build_fallback_plan(annotated)
                     validation_result = validate_plan(fallback_plan, known_cols)
                     plan_source = "fallback"
+                    llm_error = None
+                else:
+                    # Privacy check: omit sample values if configured
+                    llm_input_profile = dict(annotated)
+                    if not config.SEND_SAMPLE_VALUES:
+                        llm_input_profile["columns"] = [
+                            {k: v for k, v in c.items() if k != "sample_values"}
+                            for c in llm_input_profile["columns"]
+                        ]
+
+                    raw_plan = get_cleaning_plan(llm_input_profile)
+                    llm_error = raw_plan.get("error") if isinstance(raw_plan, dict) else "Non-JSON response"
+                    self._tasks[task_id]["progress"] = 65
+
+                    validation_result = validate_plan(raw_plan, known_cols)
+                    plan_source = "llm"
+
+                    # Repair pass if rejected actions exist (pruning repaired items from rejected list)
+                    if validation_result.rejected and not llm_error:
+                        repair = repair_rejected_actions(llm_input_profile, validation_result.rejected)
+                        if repair.get("actions"):
+                            fixed = validate_plan(repair, known_cols)
+                            still_rejected = list(validation_result.rejected)
+                            for new in fixed.valid_actions:
+                                for i, r in enumerate(still_rejected):
+                                    raw = r.get("raw")
+                                    if isinstance(raw, dict) and raw.get("action") == new.action:
+                                        del still_rejected[i]
+                                        break
+                            validation_result.valid_actions.extend(fixed.valid_actions)
+                            validation_result.rejected = still_rejected + fixed.rejected
+                            if fixed.valid_actions:
+                                plan_source = "llm+repair"
+
+                    # Fallback to rule-based plan if LLM failed
+                    if config.FALLBACK_ON_LLM_FAILURE and (llm_error or not validation_result.valid_actions):
+                        fallback_plan = build_fallback_plan(annotated)
+                        validation_result = validate_plan(fallback_plan, known_cols)
+                        plan_source = "fallback"
+
+                # Apply UploadPage cleaning configuration filters
+                impute_actions = {"impute_mean", "impute_median", "impute_mode", "impute_constant"}
+                dedup_actions = {"drop_duplicates", "drop_near_duplicate_rows"}
+                normalize_actions = {"fix_dtype", "standardize_date_format", "extract_number", "normalize_casing"}
+
+                filtered_actions = []
+                for act in validation_result.valid_actions:
+                    if not allow_impute and act.action in impute_actions:
+                        continue
+                    if not allow_dedup and act.action in dedup_actions:
+                        continue
+                    if not allow_normalize and act.action in normalize_actions:
+                        continue
+                    filtered_actions.append(act)
+                validation_result.valid_actions = filtered_actions
 
                 self.session.plan_source = plan_source
                 self.session.llm_error = llm_error
@@ -627,6 +681,9 @@ class AutoCleanAPI:
                     {"raw": r.get("raw"), "error": str(r.get("error", ""))}
                     for r in (validation_result.rejected or [])
                 ]
+
+                user_cfg = config.load_user_settings()
+                confidence_threshold = float(user_cfg.get("confidence_threshold", 0.75))
 
                 # Transform valid actions into structured recommendation items
                 recs = []
@@ -692,6 +749,7 @@ class AutoCleanAPI:
                 self._tasks[task_id]["result"] = _sanitize_for_json({
                     "plan_source": plan_source,
                     "llm_error": llm_error,
+                    "confidence_threshold": confidence_threshold,
                     "recommendations": [
                         {k: v for k, v in r.items() if k != "action_model"}
                         for r in recs
@@ -782,6 +840,22 @@ class AutoCleanAPI:
                 self.session.report_markdown = report_markdown
 
                 results_payload = self.get_cleaning_results()
+                user_cfg = config.load_user_settings()
+                if user_cfg.get("auto_save_outputs", False) and self.session.file_path:
+                    try:
+                        src_path = Path(self.session.file_path)
+                        uploads_root = config.USER_DATA_DIR / "uploads"
+                        if uploads_root in src_path.parents:
+                            exports_dir = config.USER_DATA_DIR / "exports"
+                            exports_dir.mkdir(parents=True, exist_ok=True)
+                            auto_dest = exports_dir / f"{src_path.stem}_cleaned.csv"
+                        else:
+                            auto_dest = src_path.with_name(f"{src_path.stem}_cleaned.csv")
+                        save_data(cleaned_df, str(auto_dest))
+                        results_payload["auto_saved_path"] = str(auto_dest.resolve())
+                    except Exception as save_err:
+                        log.warning("Auto-save cleaned output failed: %s", save_err)
+
                 run_id = uuid.uuid4().hex[:12]
                 archive_info = self._archive_run_artifacts(
                     run_id=run_id,

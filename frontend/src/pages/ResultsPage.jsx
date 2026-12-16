@@ -85,6 +85,7 @@ function ResultsPage() {
     column_comparison = [],
     comparison_summary = null,
     report_markdown = '',
+    auto_saved_path = null,
   } = cleaningResults
 
   const appliedLogs = execution_log.filter((e) => e.status === 'applied')
@@ -127,6 +128,16 @@ function ResultsPage() {
           </button>
         </div>
       </header>
+
+      {/* Auto-saved notification */}
+      {auto_saved_path && (
+        <div className="card" style={{ background: 'rgba(52, 211, 153, 0.1)', borderColor: 'rgba(52, 211, 153, 0.3)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--accent-green)', fontSize: 13 }}>
+            <Check size={16} strokeWidth={2} />
+            <span>Auto-saved cleaned CSV to: {auto_saved_path}</span>
+          </div>
+        </div>
+      )}
 
       {/* Export notification message */}
       {exportMessage && (

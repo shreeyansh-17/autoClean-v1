@@ -35,6 +35,7 @@ function RecommendationsPage() {
     recommendations,
     planSource,
     llmError,
+    confidenceThreshold,
     isLoadingRecs,
     recError,
     runGenerateRecommendations,
@@ -271,6 +272,9 @@ function RecommendationsPage() {
                     )}
                     {rec.parameters?.target_format && (
                       <span className="badge badge-green">Format: {rec.parameters.target_format}</span>
+                    )}
+                    {(rec.confidence || 95) < Math.round(confidenceThreshold * 100) && (
+                      <span className="badge badge-yellow">Below Confidence Threshold</span>
                     )}
                   </div>
                 </div>
