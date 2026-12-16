@@ -1,10 +1,23 @@
 """Generates a compact, LLM-friendly statistical profile of a DataFrame."""
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 from config import MAX_SAMPLE_VALUES
 from autoclean.row_analyzer import find_duplicate_rows
+
+_GROUPED_THOUSANDS_RE = re.compile(r"^\s*[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\s*$")
+
+
+def _strip_grouped_thousands(series: pd.Series) -> pd.Series:
+    """Strip commas only from numbers formatted with standard 3-digit grouping (e.g. '1,300')."""
+    return series.map(
+        lambda v: v.replace(",", "").strip()
+        if isinstance(v, str) and _GROUPED_THOUSANDS_RE.match(v)
+        else v
+    )
 
 
 def _sample_values(series: pd.Series, n: int = MAX_SAMPLE_VALUES) -> list:
@@ -51,8 +64,8 @@ def profile_column(series: pd.Series, col_name: str) -> dict:
     if pd.api.types.is_numeric_dtype(series):
         profile["numeric_stats"] = _numeric_profile(series)
     elif pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
-        # Detect if the "object" column is actually numeric-looking but stored as text
-        coerced = pd.to_numeric(series, errors="coerce")
+        # Detect if the "object" column is actually numeric-looking (incl. grouped thousands) stored as text
+        coerced = pd.to_numeric(_strip_grouped_thousands(series), errors="coerce")
         looks_numeric_pct = round(coerced.notna().sum() / max(total - missing, 1) * 100, 1)
         profile["looks_numeric_pct"] = looks_numeric_pct
 

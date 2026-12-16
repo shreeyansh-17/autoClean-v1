@@ -597,13 +597,22 @@ class AutoCleanAPI:
                 validation_result = validate_plan(raw_plan, known_cols)
                 plan_source = "llm"
 
-                # Repair pass if rejected actions exist
+                # Repair pass if rejected actions exist (pruning repaired items from rejected list)
                 if validation_result.rejected and not llm_error:
                     repair = repair_rejected_actions(llm_input_profile, validation_result.rejected)
                     if repair.get("actions"):
                         fixed = validate_plan(repair, known_cols)
+                        still_rejected = list(validation_result.rejected)
+                        for new in fixed.valid_actions:
+                            for i, r in enumerate(still_rejected):
+                                raw = r.get("raw")
+                                if isinstance(raw, dict) and raw.get("action") == new.action:
+                                    del still_rejected[i]
+                                    break
                         validation_result.valid_actions.extend(fixed.valid_actions)
-                        plan_source = "llm+repair"
+                        validation_result.rejected = still_rejected + fixed.rejected
+                        if fixed.valid_actions:
+                            plan_source = "llm+repair"
 
                 # Fallback to rule-based plan if LLM failed
                 if config.FALLBACK_ON_LLM_FAILURE and (llm_error or not validation_result.valid_actions):

@@ -14,14 +14,17 @@ PLACEHOLDER_TOKENS = {"?", "??", "-", "--", "n/a", "#n/a", "null", "nan", "nil",
 
 
 def normalize_placeholders(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
-    """Return (copy of df with placeholders -> NaN, {column: count converted})."""
+    """Return (copy of df with placeholders or empty/whitespace-only cells -> NaN, {column: count converted})."""
     out = df.copy()
     converted: dict[str, int] = {}
     for col in out.columns:
         s = out[col]
         if not (pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s)):
             continue
-        mask = s.astype("string").str.strip().str.lower().isin(PLACEHOLDER_TOKENS).fillna(False).astype(bool)
+        present = s.notna()
+        normalized = s.astype("string").str.strip().str.lower()
+        is_placeholder = (normalized == "") | normalized.isin(PLACEHOLDER_TOKENS)
+        mask = (present & is_placeholder.fillna(False)).astype(bool)
         if mask.any():
             out[col] = s.mask(mask, np.nan)
             converted[str(col)] = int(mask.sum())

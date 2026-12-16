@@ -143,9 +143,10 @@ def _drop_column(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame
 
 
 def _strip_whitespace(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
+    """Trim leading/trailing whitespace and collapse repeated internal spaces."""
     col = action.column
     before = df[col].astype(str)
-    df[col] = df[col].apply(lambda v: v.strip() if isinstance(v, str) else v)
+    df[col] = df[col].apply(lambda v: re.sub(r"\s+", " ", v.strip()) if isinstance(v, str) else v)
     changed = int(((before != df[col].astype(str)) & df[col].notna()).sum())  # NaN != NaN must not count
     return df, ExecutionLog(values_changed=changed)
 
@@ -245,6 +246,18 @@ def _to_bool(series: pd.Series) -> tuple[pd.Series, int]:
     return result, unrecognised
 
 
+_GROUPED_THOUSANDS_RE = re.compile(r"^\s*[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\s*$")
+
+
+def _strip_grouped_thousands(series: pd.Series) -> pd.Series:
+    """Strip commas only from numbers formatted with standard 3-digit grouping (e.g. '1,300')."""
+    return series.map(
+        lambda v: v.replace(",", "").strip()
+        if isinstance(v, str) and _GROUPED_THOUSANDS_RE.match(v)
+        else v
+    )
+
+
 def _fix_dtype(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
     col = action.column
     target = (action.target_dtype or "str").lower()
@@ -252,9 +265,9 @@ def _fix_dtype(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, 
 
     try:
         if target in ("int", "int64"):
-            df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
+            df[col] = pd.to_numeric(_strip_grouped_thousands(df[col]), errors="coerce").astype("Int64")
         elif target in ("float", "float64"):
-            df[col] = pd.to_numeric(df[col], errors="coerce")
+            df[col] = pd.to_numeric(_strip_grouped_thousands(df[col]), errors="coerce")
         elif target in ("str", "string", "object"):
             # keep missing values missing (astype(str) would turn them into the text "nan")
             df[col] = df[col].map(lambda v: v if pd.isna(v) else str(v))
@@ -376,15 +389,31 @@ _ROW_ACTION_ORDER = [
 ]
 
 
+_COLUMN_STAGE_ORDER = {
+    "strip_whitespace": 0,
+    "normalize_casing": 1,
+    "standardize_date_format": 2,
+    "extract_number": 2,
+    "fix_dtype": 3,
+    "impute_mean": 4,
+    "impute_median": 4,
+    "impute_mode": 4,
+    "impute_constant": 4,
+    "clip_outliers": 5,
+    "drop_rows_if_missing": 6,
+    "no_action": 6,
+    "drop_column": 7,
+}
+
+
 def _order_actions(actions: list[CleaningAction]) -> list[CleaningAction]:
-    """Stable sort: row-wise actions first (in _ROW_ACTION_ORDER), everything else keeps LLM order."""
+    """Stable sort: row-wise actions first, then canonical per-column stages, drop_column last."""
     n = len(_ROW_ACTION_ORDER)
 
     def key(a: CleaningAction) -> int:
         if a.action in _ROW_ACTION_ORDER:
             return _ROW_ACTION_ORDER.index(a.action)
-        # drop_column goes last so no earlier action targets a column that is already gone
-        return n + 1 if a.action == "drop_column" else n
+        return n + _COLUMN_STAGE_ORDER.get(a.action, 6)
     return sorted(actions, key=key)
 
 
