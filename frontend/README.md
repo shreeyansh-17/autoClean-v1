@@ -24,21 +24,16 @@ npm run dev
 ```
 src/
 ├── assets/        # Static assets (images, icons, fonts)
-├── components/    # Reusable UI components (Navbar, Footer, …)
+├── components/    # Reusable UI components
+├── context/       # React context providers (Theme, Cleaning workflow state)
 ├── hooks/         # Custom React hooks
 ├── layouts/       # Page layout wrappers (MainLayout)
-├── pages/         # Route-level page components
-├── services/      # API service functions (api.js)
-└── styles/        # Global CSS files
+├── pages/         # Dashboard, New Cleaning, Profiling, Recommendations, Results, History, Reports, Settings
+├── services/      # PyWebView Python↔JS bridge wrappers (pywebview.js)
+└── styles/        # Global CSS & theme accent variables
 ```
 
-## Environment Variables
+## Desktop Backend Bridge
 
-Create a `.env.local` file in the `frontend/` directory:
-
-```env
-VITE_API_URL=http://localhost:8000
-```
-
-> **Note:** Backend integration is not yet wired up. The `src/services/api.js` file contains stub functions ready to be connected when the Python backend is available.
+The frontend communicates directly with the Python backend (`desktop/api.py`) via `window.pywebview.api` wrapped in `src/services/pywebview.js`. Launch via `python app.py` (production bundle from `dist/`) or `python app.py --dev` alongside `npm run dev`.
 

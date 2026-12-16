@@ -14,16 +14,16 @@ AutoClean profiles your dataset statistically, asks Groq's free-tier LLM what cl
 
 ## Features
 
-- 📂 **Dataset upload** — CSV, XLSX, XLS, JSON
-- 🔍 **Automatic profiling** — missing values, duplicates, outliers, data types, sample values
-- 🤖 **AI recommendations** — Groq LLM proposes a structured cleaning plan
-- ✅ **Review & approve** — accept or reject each recommended action individually
-- ⚙️ **Pipeline execution** — deterministic pandas-backed cleaning engine
-- 📊 **Before / After comparison** — row-level diff of original vs. cleaned data
-- 📤 **Export** — cleaned dataset, removed rows CSV, markdown audit report
-- 🕐 **History** — persisted cleaning session log
-- 🔧 **Settings** — configure Groq API key and model from inside the app
-- 💻 **CLI mode** — full command-line interface preserved inside the same executable
+- 📂 **Dataset upload** — CSV (with encoding & delimiter support), XLSX, XLS, JSON
+- 🔍 **Automatic profiling** — missingness (total & non-sparse), discrete-tier awareness, 3×IQR outliers, duplicates, skewness, data types
+- 🤖 **AI recommendations** — Groq LLM proposes a structured cleaning plan (with single-pass validation repair), or deterministic fallback runs
+- ✅ **Review & approve** — inspect and approve/reject each recommended action individually
+- ⚙️ **Pipeline execution** — stage-ordered pandas engine with safety guards (non-destructive outlier flagging, composite splitting, fuzzy category merging, grouped imputation, post-normalization deduplication)
+- 📊 **Before / After comparison** — per-column quality metrics (total, non-null, null, and inconsistent counts) and row-level diffs
+- 📤 **Export & archives** — cleaned dataset, removed rows CSV, and Markdown audit report (with row-level imputation traces)
+- 🕐 **Dashboard & history** — persisted cleaning session archives to view past results, download reports, or export previously cleaned files
+- 🔧 **Settings & themes** — configure Groq API key, model, inference parameters, CSV delimiter, and light/dark accent themes inside the app
+- 💻 **CLI mode** — full command-line interface sharing the same `autoclean/` pipeline core
 
 ---
 
@@ -246,6 +246,7 @@ Open the app → **Settings** → **AI Configuration** → enter your Groq API k
   settings.json       ← Groq API key & model preferences
   history.json        ← Cleaning session history
   autoclean.log       ← Application log (for debugging)
+  runs\<run_id>\      ← Archived cleaned.csv, removed_rows.csv, report.md, results.json
 ```
 
 > ℹ️ `%LOCALAPPDATA%` resolves to `C:\Users\<YourName>\AppData\Local\AutoClean`.
@@ -265,7 +266,7 @@ autoclean_src/
 ├── cli.py                    # CLI entry point (Typer)
 ├── config.py                 # Settings & env loading
 │
-├── autoclean/                # Core cleaning pipeline (do not modify)
+├── autoclean/                # Unified core cleaning pipeline (shared by CLI & Desktop)
 │   ├── loader.py             # File reading / writing
 │   ├── profiler.py           # Statistical profiling
 │   ├── row_analyzer.py       # Row-level flagging
@@ -332,22 +333,22 @@ Upload CSV / XLSX / JSON
   Detect issues  ──  rule-based candidate flags
         │
         ▼
-  LLM decision  ──  Groq API → structured JSON cleaning plan
+  LLM decision  ──  Groq API → structured JSON cleaning plan (+ 1 repair pass)
         │          (profile + issues sent; raw rows never leave)
         ▼
   Validate  ──  pydantic schema + action allow-list check
         │
         ▼
-  Execute  ──  row-wise actions first, then column actions
+  Execute  ──  row-wise actions → 8-stage column order → post-norm re-dedup
         │
         ▼
   Post-check  ──  re-profile cleaned data, flag remaining issues
         │
         ▼
-  Report  ──  markdown audit log of every action + reasoning
+  Report  ──  markdown audit log (incl. per-row imputation traces)
 ```
 
-If the Groq API is unavailable or returns an error, AutoClean falls back to a **conservative rule-based plan** (drops empty/duplicate rows, strips whitespace, normalises casing, extracts numbers with units, light imputation). The report states which path was used.
+If the Groq API is unavailable or returns an error, AutoClean falls back to a **conservative rule-based plan** (drops empty/exact-duplicate rows, strips whitespace, normalises casing, merges safe category typos, parses units/currencies/composites, and performs light/grouped imputation without dropping columns or clipping outliers). The report states which path was used.
 
 ---
 
@@ -357,15 +358,19 @@ If the Groq API is unavailable or returns an error, AutoClean falls back to a **
 
 | Action | What it does |
 |--------|-------------|
-| `impute_mean` / `impute_median` / `impute_mode` | Fill missing values |
+| `impute_mean` / `impute_median` / `impute_mode` | Fill missing values globally or within `group_by` categories (logs `imputed_records` and auto-resyncs split columns) |
 | `impute_constant` | Fill missing with a fixed value |
-| `clip_outliers` | Clip extreme values to 3×IQR fence (configurable) |
-| `drop_column` | Remove the entire column |
-| `strip_whitespace` | Remove leading/trailing whitespace |
-| `normalize_casing` | Merge `Dell`/`DELL` → most common spelling |
-| `standardize_date_format` | Unify date strings (auto day-first detection) |
-| `fix_dtype` | Cast columns to their correct type |
-| `extract_number` | Parse `8GB`, `1.37kg` → numeric (converts units) |
+| `flag_outliers` | Non-destructively flag extreme values in `<col>_is_outlier` and combined `is_outlier` without mutating values |
+| `clip_outliers` | Clip extreme values (guarded against discrete tiers, heavy skew, and spec/monetary columns) |
+| `drop_rows_if_missing` | Drop rows where the target column is missing |
+| `drop_column` | Remove the entire column (always runs last) |
+| `strip_whitespace` | Remove leading/trailing whitespace and collapse repeated spaces |
+| `normalize_casing` | Merge `Dell`/`DELL` → most common spelling (`casing="auto"`) |
+| `merge_similar_categories` | Merge typo/truncated text labels while skipping numeric spec strings and distinct edition suffixes |
+| `standardize_date_format` | Unify date strings (auto day-first detection across 8 patterns) |
+| `fix_dtype` | Cast columns to `int`, `float`, `str`, or `bool` |
+| `extract_number` | Parse `8GB`, `1.37kg`, `$1,200` → numeric (strips currencies/footnotes, converts weight/storage units) |
+| `split_composite_value` | Split compound/multi-drive text (e.g. `128GB SSD + 1TB HDD`) into `<col>_value` and `<col>_type` |
 | `no_action` | Explicitly record that no change was needed |
 
 **Row-level** (`"column": "*"`):
