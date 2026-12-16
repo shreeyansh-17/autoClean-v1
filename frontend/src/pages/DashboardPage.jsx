@@ -16,38 +16,36 @@ import styles from './DashboardPage.module.css'
 
 function DashboardPage() {
   const navigate = useNavigate()
-  const { historyRecords = [], fileInfo, exportFile, loadHistoryResults } = useDataset()
+  const { historyRecords = [], fileInfo, loadHistoryResults } = useDataset()
   const [actionNotice, setActionNotice] = useState(null)
-
-  const handleDownloadCleaned = async (record) => {
-    setActionNotice(null)
-    try {
-      const res = await exportFile('cleaned', null, record.run_id || record.id)
-      if (res?.status === 'success') {
-        setActionNotice({ type: 'success', text: `Saved cleaned file to ${res.saved_path}` })
-        setTimeout(() => setActionNotice(null), 5000)
-      } else if (res?.status === 'error') {
-        setActionNotice({ type: 'error', text: res.message || 'Could not export file.' })
-      }
-    } catch (err) {
-      setActionNotice({ type: 'error', text: err.message })
-    }
-  }
+  const [loadingRunId, setLoadingRunId] = useState(null)
 
   const handleViewResults = async (record) => {
     setActionNotice(null)
     const targetId = record.run_id || record.id
-    if (targetId) {
-      const res = await loadHistoryResults(targetId)
+    if (!targetId) {
+      setActionNotice({ type: 'error', text: 'Could not load results for this run.' })
+      return
+    }
+    setLoadingRunId(String(targetId))
+    try {
+      const res = await loadHistoryResults(String(targetId))
       if (res?.status === 'success') {
         navigate('/results')
         return
       }
+      setActionNotice({
+        type: 'error',
+        text: res?.message || 'Could not load results for this run.',
+      })
+    } catch (err) {
+      setActionNotice({
+        type: 'error',
+        text: err.message || 'Could not load results for this run.',
+      })
+    } finally {
+      setLoadingRunId(null)
     }
-    setActionNotice({
-      type: 'error',
-      text: 'Could not load results for this run.',
-    })
   }
 
   // Dynamic calculations from real persistent history
@@ -172,26 +170,15 @@ function DashboardPage() {
                     </td>
                     <td>{file.date}</td>
                     <td>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <button
-                          className="btn btn-ghost"
-                          style={{ fontSize: '12px', padding: '4px 10px' }}
-                          onClick={() => handleDownloadCleaned(file)}
-                          disabled={!file.has_cleaned_file}
-                          title={file.has_cleaned_file ? 'Download cleaned file' : 'Cleaned file not archived for this older run'}
-                        >
-                          <Download size={13} />
-                          Download
-                        </button>
-                        <button
-                          className="btn btn-ghost"
-                          style={{ fontSize: '12px', padding: '4px 10px' }}
-                          onClick={() => handleViewResults(file)}
-                          title="View run results"
-                        >
-                          View Results
-                        </button>
-                      </div>
+                      <button
+                        className="btn btn-ghost"
+                        style={{ fontSize: '12px', padding: '4px 10px' }}
+                        onClick={() => handleViewResults(file)}
+                        disabled={loadingRunId === String(file.run_id || file.id)}
+                        title="View run results"
+                      >
+                        {loadingRunId === String(file.run_id || file.id) ? 'Loading...' : 'View Results'}
+                      </button>
                     </td>
                   </tr>
                 ))}

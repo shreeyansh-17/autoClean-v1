@@ -806,32 +806,137 @@ class AutoCleanAPI:
         thread.start()
         return {"task_id": task_id, "status": "started"}
 
+    @staticmethod
+    def _column_quality_metrics(series: pd.Series) -> dict:
+        """Computes total entries, non-null entries, null count, and inconsistent value count for one column."""
+        from autoclean.placeholders import PLACEHOLDER_TOKENS
+        from autoclean.issue_detector import _DATE_PATTERNS, _detect_date_format_inconsistency
+
+        total_entries = int(len(series))
+        null_mask = series.isna()
+        null_count = int(null_mask.sum())
+        non_null_entries = total_entries - null_count
+
+        inconsistent_count = 0
+        if non_null_entries > 0 and (pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series)):
+            present = ~null_mask
+            s_str = series[present].astype(str)
+            inconsistent_mask = pd.Series(False, index=s_str.index)
+
+            # 1. Placeholder strings or empty/whitespace-only cells
+            stripped_lower = s_str.str.strip().str.lower()
+            inconsistent_mask |= (stripped_lower == "") | stripped_lower.isin(PLACEHOLDER_TOKENS)
+
+            # 2. Leading / trailing whitespace
+            inconsistent_mask |= s_str.map(lambda v: v != v.strip())
+
+            # 3. Non-canonical casing variants (values differing from most common casing)
+            counts = s_str.value_counts()
+            canonical: dict[str, str] = {}
+            for val in counts.index:
+                canonical.setdefault(val.lower(), val)
+            inconsistent_mask |= s_str.map(lambda v: canonical.get(v.lower(), v) != v)
+
+            # 4. Mixed numeric/text noise (when >=50% parse as numbers but not all)
+            coerced = pd.to_numeric(s_str.str.strip(), errors="coerce")
+            num_ratio = float(coerced.notna().mean())
+            if 0.5 <= num_ratio < 1.0:
+                inconsistent_mask |= coerced.isna()
+
+            # 5. Mixed date formats (count values not matching the dominant date pattern)
+            if _detect_date_format_inconsistency(series):
+                pattern_hits = {}
+                matched_idx: dict[int, list[Any]] = {}
+                for idx_val, val in s_str.items():
+                    hit = -1
+                    v_strip = val.strip()
+                    for pi, pat in enumerate(_DATE_PATTERNS):
+                        if pat.match(v_strip):
+                            hit = pi
+                            break
+                    pattern_hits[hit] = pattern_hits.get(hit, 0) + 1
+                    matched_idx.setdefault(hit, []).append(idx_val)
+                valid_patterns = {k: v for k, v in pattern_hits.items() if k >= 0}
+                if valid_patterns:
+                    dominant_pat = max(valid_patterns, key=lambda k: valid_patterns[k])
+                    for k, idxs in matched_idx.items():
+                        if k != dominant_pat:
+                            inconsistent_mask.loc[idxs] = True
+
+            inconsistent_count = int(inconsistent_mask.sum())
+
+        return {
+            "total_entries": total_entries,
+            "non_null": non_null_entries,
+            "null_count": null_count,
+            "inconsistent_count": inconsistent_count,
+            "dtype": str(series.dtype),
+        }
+
     def get_cleaning_results(self) -> dict:
-        """Returns structured comparison of cleaning results."""
+        """Returns structured comparison of cleaning results with column-level quality metrics."""
         if self.session.original_df is None or self.session.cleaned_df is None:
             return {"status": "none", "message": "No cleaning run completed yet."}
 
-        orig_len = len(self.session.original_df)
-        clean_len = len(self.session.cleaned_df)
+        orig_df = self.session.original_df
+        clean_df = self.session.cleaned_df
+        orig_len = len(orig_df)
+        clean_len = len(clean_df)
         removed_count = len(self.session.removed_rows) if self.session.removed_rows is not None else 0
         applied_entries = [e for e in self.session.execution_log if e.get("status") == "applied"]
 
-        # Build before/after comparison preview (first 5 rows)
-        common_cols = [c for c in self.session.original_df.columns if c in self.session.cleaned_df.columns][:6]
-        before_rows = []
-        after_rows = []
+        column_comparison = []
+        total_nulls_before = 0
+        total_nulls_after = 0
+        total_inconsistent_before = 0
+        total_inconsistent_after = 0
+        columns_improved = 0
 
-        sample_indices = list(self.session.cleaned_df.index[:5])
-        for idx in sample_indices:
-            b_dict = {"_row_id": str(idx)}
-            a_dict = {"_row_id": str(idx)}
-            for col in common_cols:
-                b_val = self.session.original_df.loc[idx, col] if idx in self.session.original_df.index else None
-                a_val = self.session.cleaned_df.loc[idx, col]
-                b_dict[col] = _sanitize_for_json(b_val)
-                a_dict[col] = _sanitize_for_json(a_val)
-            before_rows.append(b_dict)
-            after_rows.append(a_dict)
+        for col in orig_df.columns:
+            col_name = str(col)
+            b_metrics = self._column_quality_metrics(orig_df[col])
+            total_nulls_before += b_metrics["null_count"]
+            total_inconsistent_before += b_metrics["inconsistent_count"]
+
+            if col in clean_df.columns:
+                a_metrics = self._column_quality_metrics(clean_df[col])
+                total_nulls_after += a_metrics["null_count"]
+                total_inconsistent_after += a_metrics["inconsistent_count"]
+
+                improved = (
+                    a_metrics["null_count"] < b_metrics["null_count"]
+                    or a_metrics["inconsistent_count"] < b_metrics["inconsistent_count"]
+                    or a_metrics["dtype"] != b_metrics["dtype"]
+                    or a_metrics["non_null"] != b_metrics["non_null"]
+                    or a_metrics["total_entries"] != b_metrics["total_entries"]
+                )
+                if improved:
+                    columns_improved += 1
+                status = "modified" if improved else "unchanged"
+            else:
+                a_metrics = None
+                status = "dropped"
+
+            column_comparison.append({
+                "column": col_name,
+                "status": status,
+                "before": b_metrics,
+                "after": a_metrics,
+            })
+
+        comparison_summary = {
+            "total_columns": len(orig_df.columns),
+            "columns_improved": columns_improved,
+            "columns_dropped": len([c for c in column_comparison if c["status"] == "dropped"]),
+            "nulls_before": total_nulls_before,
+            "nulls_after": total_nulls_after,
+            "inconsistent_before": total_inconsistent_before,
+            "inconsistent_after": total_inconsistent_after,
+            "rows_removed": removed_count,
+        }
+
+        # Keep lightweight preview metadata for compatibility
+        common_cols = [str(c) for c in orig_df.columns if c in clean_df.columns]
 
         # Simplified change log
         change_log = []
@@ -852,8 +957,8 @@ class AutoCleanAPI:
             "rows_removed": removed_count,
             "issues_resolved": len(applied_entries),
             "execution_log": change_log,
-            "before_rows": before_rows,
-            "after_rows": after_rows,
+            "column_comparison": column_comparison,
+            "comparison_summary": comparison_summary,
             "columns": common_cols,
             "post_check": self.session.post_check,
             "report_markdown": self.session.report_markdown,
@@ -942,7 +1047,8 @@ class AutoCleanAPI:
             raise ValueError(f"Unknown export type: {export_type}")
 
         src_file, default_name, ext = artifact_map[export_type]
-        if not src_file.exists():
+        legacy_report = record.get("report_summary") if export_type == "report" else None
+        if not src_file.exists() and not legacy_report:
             return {
                 "status": "error",
                 "message": "Archived file is not available for this older run (re-clean to archive outputs).",
@@ -955,7 +1061,10 @@ class AutoCleanAPI:
 
         dest = Path(target_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_file, dest)
+        if src_file.exists():
+            shutil.copy2(src_file, dest)
+        else:
+            dest.write_text(str(legacy_report), encoding="utf-8")
         return {
             "status": "success",
             "saved_path": str(dest.resolve()),
@@ -1069,21 +1178,62 @@ class AutoCleanAPI:
                     run_dir = RUNS_DIR / str(rid)
                     item["has_cleaned_file"] = (run_dir / "cleaned.csv").exists()
                     item["has_removed_rows"] = (run_dir / "removed_rows.csv").exists()
-                    item["has_report"] = (run_dir / "report.md").exists()
+                    has_full_report = (run_dir / "report.md").exists()
+                    item["has_report"] = has_full_report or bool(item.get("report_summary"))
+                    item["is_full_report"] = has_full_report
                     item["has_results"] = (run_dir / "results.json").exists()
-                    if item["has_report"] and not item.get("report_size_kb"):
+                    if has_full_report and not item.get("report_size_kb"):
                         item["report_size_kb"] = round(
                             max((run_dir / "report.md").stat().st_size / 1024, 0.1), 1
                         )
                 else:
                     item["has_cleaned_file"] = False
                     item["has_removed_rows"] = False
-                    item["has_report"] = False
+                    item["has_report"] = bool(item.get("report_summary"))
+                    item["is_full_report"] = False
                     item["has_results"] = False
                 enriched.append(item)
             return {"status": "success", "records": enriched}
         except Exception as e:
             return {"status": "error", "message": str(e), "records": []}
+
+    def get_history_report(self, run_id: str) -> dict:
+        """Returns full archived report markdown (or saved summary for older runs) for a historical run."""
+        if not run_id:
+            return {"status": "error", "message": "Missing run ID."}
+
+        history = self._read_history_records()
+        rec = next((r for r in history if str(r.get("run_id") or r.get("id")) == str(run_id)), None)
+        if not rec:
+            return {"status": "error", "message": "History record not found."}
+
+        rid = str(rec.get("run_id") or run_id)
+        report_path = RUNS_DIR / rid / "report.md"
+        if report_path.exists():
+            try:
+                return _sanitize_for_json({
+                    "status": "success",
+                    "run_id": rid,
+                    "file_name": rec.get("name", "dataset"),
+                    "date": rec.get("date", ""),
+                    "report_markdown": report_path.read_text(encoding="utf-8"),
+                    "is_summary_only": False,
+                })
+            except Exception as e:
+                return {"status": "error", "message": str(e)}
+
+        summary = rec.get("report_summary")
+        if summary:
+            return _sanitize_for_json({
+                "status": "success",
+                "run_id": rid,
+                "file_name": rec.get("name", "dataset"),
+                "date": rec.get("date", ""),
+                "report_markdown": summary,
+                "is_summary_only": True,
+            })
+
+        return {"status": "error", "message": "No report archived for this run."}
 
     def get_history_result(self, run_id: str) -> dict:
         """Loads persisted cleaning results JSON for a historical run, or falls back to history metadata."""

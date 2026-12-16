@@ -82,14 +82,15 @@ function ResultsPage() {
     rows_removed,
     issues_resolved,
     execution_log = [],
-    before_rows = [],
-    after_rows = [],
-    columns = [],
+    column_comparison = [],
+    comparison_summary = null,
+    report_markdown = '',
   } = cleaningResults
 
   const appliedLogs = execution_log.filter((e) => e.status === 'applied')
   const failedLogs = execution_log.filter((e) => e.status === 'failed')
-  const hasIssues = appliedLogs.length === 0 || failedLogs.length > 0
+  const resolvedCount = appliedLogs.length || issues_resolved || 0
+  const hasIssues = resolvedCount === 0 || failedLogs.length > 0
 
   return (
     <div className={styles.page}>
@@ -146,8 +147,8 @@ function ResultsPage() {
             <CheckCircle2 size={18} strokeWidth={2} color="var(--accent-green)" />
           )}
           <span>
-            {appliedLogs.length > 0
-              ? `Cleaning Completed — ${appliedLogs.length} operation(s) applied${failedLogs.length > 0 ? `, ${failedLogs.length} failed` : ''}`
+            {resolvedCount > 0
+              ? `Cleaning Completed — ${resolvedCount} operation(s) applied${failedLogs.length > 0 ? `, ${failedLogs.length} failed` : ''}`
               : 'Pipeline Completed — Dataset was already clean or no actions could be applied'}
           </span>
         </div>
@@ -230,6 +231,7 @@ function ResultsPage() {
           { key: 'summary',     label: 'Summary' },
           { key: 'beforeafter', label: 'Before / After Comparison' },
           { key: 'changelog',   label: 'Change Log' },
+          { key: 'report',      label: 'Audit Report' },
           { key: 'downloads',   label: 'Download Center' },
         ].map((t) => (
           <button
@@ -249,7 +251,11 @@ function ResultsPage() {
             <h3 className={styles.cardHeading}>Modifications Applied</h3>
             <div className={styles.changesList}>
               {appliedLogs.length === 0 ? (
-                <div style={{ color: 'var(--text-muted)' }}>No modifications were necessary.</div>
+                <div style={{ color: 'var(--text-muted)' }}>
+                  {issues_resolved > 0
+                    ? 'Detailed action log is not archived for this older run — see the Audit Report tab for the saved summary.'
+                    : 'No modifications were necessary.'}
+                </div>
               ) : (
                 appliedLogs.map((log, idx) => (
                   <div key={idx} className={styles.changeItem}>
@@ -299,82 +305,132 @@ function ResultsPage() {
         </div>
       )}
 
-      {/* Tab 2: Before / After */}
-      {activeTab === 'beforeafter' && (
-        <div className={styles.compareLayout}>
-          <div className={['card', styles.compareCard].join(' ')}>
-            <div className={[styles.compareHeader, styles.headerBefore].join(' ')}>
-              Original Data (Pre-Cleaning)
+      {/* Tab 2: Before / After (Column Quality Comparison) */}
+      {activeTab === 'beforeafter' && (() => {
+        if (!column_comparison || column_comparison.length === 0) {
+          return (
+            <div className="card" style={{ padding: 32, textAlign: 'center', color: 'var(--text-muted)' }}>
+              Column-level Before / After comparison is not archived for this older run — see the{' '}
+              <strong>Audit Report</strong> tab for the saved summary.
             </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th style={{ width: 44 }}>ID</th>
-                    {columns.map((c) => (
-                      <th key={c}>{c}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {before_rows.map((row, idx) => (
-                    <tr key={idx}>
-                      <td>#{row._row_id}</td>
-                      {columns.map((c) => {
-                        const val = row[c]
-                        const isNull = val === null || val === undefined || val === ''
-                        return (
-                          <td key={c} className={isNull ? styles.cellDirty : ''}>
-                            {isNull ? 'null' : String(val)}
-                          </td>
-                        )
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          )
+        }
 
-          <div className={['card', styles.compareCard].join(' ')}>
-            <div className={[styles.compareHeader, styles.headerAfter].join(' ')}>
-              Cleaned Data (Normalized Output)
+        const nullsBefore = comparison_summary?.nulls_before ?? 0
+        const nullsAfter = comparison_summary?.nulls_after ?? 0
+        const inconsBefore = comparison_summary?.inconsistent_before ?? 0
+        const inconsAfter = comparison_summary?.inconsistent_after ?? 0
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* Summary Strip */}
+            <div className={['card', styles.diffToolbar].join(' ')}>
+              <div className={styles.diffBadges}>
+                <span className="badge badge-purple">
+                  {comparison_summary?.total_columns ?? column_comparison.length} columns analyzed
+                </span>
+                <span className="badge badge-green">
+                  Nulls: {nullsBefore.toLocaleString()} → {nullsAfter.toLocaleString()}
+                </span>
+                <span className="badge badge-blue">
+                  Inconsistent: {inconsBefore.toLocaleString()} → {inconsAfter.toLocaleString()}
+                </span>
+                {rows_removed > 0 && (
+                  <span className="badge badge-red">{rows_removed.toLocaleString()} rows removed</span>
+                )}
+              </div>
             </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table className={styles.table}>
-                <thead>
-                  <tr>
-                    <th style={{ width: 44 }}>ID</th>
-                    {columns.map((c) => (
-                      <th key={c}>{c}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {after_rows.map((row, idx) => {
-                    const beforeMatch = before_rows[idx]
-                    return (
-                      <tr key={idx}>
-                        <td>#{row._row_id}</td>
-                        {columns.map((c) => {
-                          const val = row[c]
-                          const bVal = beforeMatch ? beforeMatch[c] : null
-                          const isChanged = bVal !== null && val !== bVal
-                          return (
-                            <td key={c} className={isChanged ? styles.cellCleaned : ''}>
-                              {val === null || val === undefined ? 'null' : String(val)}
-                            </td>
-                          )
-                        })}
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+
+            {/* Column Metrics Table */}
+            <div className={['card', styles.compareCard].join(' ')}>
+              <div style={{ overflowX: 'auto' }}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th>Column</th>
+                      <th>Type (Before → After)</th>
+                      <th>Total Entries (Before → After)</th>
+                      <th>Valid Entries (Before → After)</th>
+                      <th>Null Count (Before → After)</th>
+                      <th>Inconsistent Values (Before → After)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {column_comparison.map((col) => {
+                      const b = col.before || {}
+                      const a = col.after
+                      const nullDelta = a ? a.null_count - b.null_count : null
+                      const inconsDelta = a ? a.inconsistent_count - b.inconsistent_count : null
+
+                      return (
+                        <tr key={col.column}>
+                          <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                            {col.column}
+                            {col.status === 'dropped' && (
+                              <span className="badge badge-red" style={{ marginLeft: 8, fontSize: 10 }}>
+                                Dropped
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <span style={{ color: 'var(--text-muted)' }}>{b.dtype}</span>
+                            <span className={styles.diffArrow}>→</span>
+                            <span style={{ color: a && a.dtype !== b.dtype ? 'var(--accent-green)' : 'var(--text-secondary)', fontWeight: a && a.dtype !== b.dtype ? 600 : 400 }}>
+                              {a ? a.dtype : '—'}
+                            </span>
+                          </td>
+                          <td>
+                            <span>{b.total_entries?.toLocaleString() ?? 0}</span>
+                            <span className={styles.diffArrow}>→</span>
+                            <span style={{ fontWeight: 600 }}>
+                              {a ? a.total_entries?.toLocaleString() : 'Dropped'}
+                            </span>
+                          </td>
+                          <td>
+                            <span>{b.non_null?.toLocaleString() ?? 0}</span>
+                            <span className={styles.diffArrow}>→</span>
+                            <span style={{ fontWeight: 600 }}>
+                              {a ? a.non_null?.toLocaleString() : '—'}
+                            </span>
+                          </td>
+                          <td>
+                            <span className={b.null_count > 0 ? styles.cellDirty : ''}>
+                              {b.null_count?.toLocaleString() ?? 0}
+                            </span>
+                            <span className={styles.diffArrow}>→</span>
+                            <span className={a && a.null_count < b.null_count ? styles.cellCleaned : ''}>
+                              {a ? a.null_count?.toLocaleString() : '—'}
+                            </span>
+                            {nullDelta !== null && nullDelta < 0 && (
+                              <span className="badge badge-green" style={{ marginLeft: 6, fontSize: 10 }}>
+                                {nullDelta}
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <span className={b.inconsistent_count > 0 ? styles.cellDirty : ''}>
+                              {b.inconsistent_count?.toLocaleString() ?? 0}
+                            </span>
+                            <span className={styles.diffArrow}>→</span>
+                            <span className={a && a.inconsistent_count < b.inconsistent_count ? styles.cellCleaned : ''}>
+                              {a ? a.inconsistent_count?.toLocaleString() : '—'}
+                            </span>
+                            {inconsDelta !== null && inconsDelta < 0 && (
+                              <span className="badge badge-green" style={{ marginLeft: 6, fontSize: 10 }}>
+                                {inconsDelta}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* Tab 3: Change Log */}
       {activeTab === 'changelog' && (
@@ -407,7 +463,43 @@ function ResultsPage() {
         </div>
       )}
 
-      {/* Tab 4: Download Center */}
+      {/* Tab 4: Audit Report */}
+      {activeTab === 'report' && (
+        <div className="card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <h3 className={styles.cardHeading} style={{ margin: 0 }}>Markdown Audit Report</h3>
+            <button
+              className="btn btn-secondary"
+              onClick={() => handleExport('report')}
+              disabled={isExporting}
+              style={{ fontSize: 12, padding: '6px 12px' }}
+            >
+              <Download size={14} strokeWidth={1.75} />
+              Download Report (.md)
+            </button>
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: 14,
+              borderRadius: 8,
+              background: 'var(--bg-elevated)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 12.5,
+              lineHeight: 1.6,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              maxHeight: '55vh',
+              overflowY: 'auto',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {report_markdown || 'No report markdown available for this run.'}
+          </pre>
+        </div>
+      )}
+
+      {/* Tab 5: Download Center */}
       {activeTab === 'downloads' && (
         <div className={styles.downloadGrid}>
           <div className={['card', styles.downloadCard].join(' ')}>

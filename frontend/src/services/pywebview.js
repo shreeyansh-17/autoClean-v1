@@ -305,6 +305,20 @@ export function getCleaningHistory() {
   return callPython('get_cleaning_history')
 }
 
+export function getHistoryReport(runId) {
+  if (!isPyWebView()) {
+    return browserStub('get_history_report', {
+      status: 'success',
+      run_id: runId,
+      file_name: runId === 'demo_run_2' ? 'student_Unclean_Dataset.csv' : 'laptopData.csv',
+      date: runId === 'demo_run_2' ? 'Dec 02, 2026 14:25' : 'Dec 03, 2026 18:10',
+      is_summary_only: false,
+      report_markdown: `# AutoClean Report\n\n- Dataset: ${runId === 'demo_run_2' ? 'student_Unclean_Dataset.csv' : 'laptopData.csv'}\n- Status: Completed\n\n## Summary\nSample report preview in browser mode.`,
+    })
+  }
+  return callPython('get_history_report', runId)
+}
+
 export function getHistoryResult(runId) {
   if (!isPyWebView()) {
     return browserStub('get_history_result', {

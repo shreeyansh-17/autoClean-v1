@@ -10,8 +10,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Filter,
+  X,
 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
+import { getHistoryReport } from '../services/pywebview'
 import styles from './HistoryPage.module.css'
 
 const PAGE_SIZE = 10
@@ -23,6 +25,28 @@ function HistoryPage() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [page, setPage] = useState(1)
   const [notice, setNotice] = useState(null)
+  const [reportModal, setReportModal] = useState(null)
+
+  const handleViewReport = async (record) => {
+    setNotice(null)
+    const targetId = record.run_id || record.id
+    try {
+      const res = await getHistoryReport(String(targetId))
+      if (res?.status === 'success') {
+        setReportModal({
+          record,
+          fileName: res.file_name || record.name,
+          date: res.date || record.date,
+          markdown: res.report_markdown || '',
+          isSummaryOnly: Boolean(res.is_summary_only),
+        })
+      } else {
+        setNotice({ type: 'error', text: res?.message || 'Could not load report.' })
+      }
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
 
   const filtered = historyRecords.filter((item) => {
     const name = (item.name || '').toLowerCase()
@@ -192,24 +216,34 @@ function HistoryPage() {
                   <div className={styles.actionsCell}>
                     <button
                       className="btn btn-ghost"
-                      onClick={() => handleExportRun(row, 'cleaned')}
-                      disabled={!row.has_cleaned_file}
-                      title={row.has_cleaned_file ? 'Download Cleaned Dataset' : 'Not archived for older run'}
-                    >
-                      <Download size={14} strokeWidth={1.75} />
-                    </button>
-                    <button
-                      className="btn btn-ghost"
-                      onClick={() => handleExportRun(row, 'report')}
+                      onClick={() => handleViewReport(row)}
                       disabled={!row.has_report}
-                      title={row.has_report ? 'Download Audit Report (.md)' : 'Not archived for older run'}
+                      title={row.has_report ? 'View Audit Report' : 'No report available for this run'}
                     >
                       <FileText size={14} strokeWidth={1.75} />
                     </button>
                     <button
                       className="btn btn-ghost"
+                      onClick={() => handleExportRun(row, 'report')}
+                      disabled={!row.has_report}
+                      title={row.has_report ? 'Download Audit Report (.md)' : 'No report available for this run'}
+                    >
+                      <Download size={14} strokeWidth={1.75} />
+                      <span style={{ fontSize: 11 }}>.md</span>
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => handleExportRun(row, 'cleaned')}
+                      disabled={!row.has_cleaned_file}
+                      title={row.has_cleaned_file ? 'Download Cleaned Dataset (.csv)' : 'Cleaned file not archived for older run'}
+                    >
+                      <Download size={14} strokeWidth={1.75} />
+                      <span style={{ fontSize: 11 }}>.csv</span>
+                    </button>
+                    <button
+                      className="btn btn-ghost"
                       onClick={() => handleViewResults(row)}
-                      title="View Results"
+                      title="View Full Results"
                     >
                       <Eye size={14} strokeWidth={1.75} />
                     </button>
@@ -256,6 +290,84 @@ function HistoryPage() {
           </button>
         </div>
       </div>
+
+      {/* Report Viewer Modal */}
+      {reportModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: 24,
+          }}
+          onClick={() => setReportModal(null)}
+        >
+          <div
+            className="card"
+            style={{
+              width: '100%',
+              maxWidth: 780,
+              maxHeight: '82vh',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              padding: 20,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div>
+                <h3 style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>
+                  Audit Report — {reportModal.fileName}
+                </h3>
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  {reportModal.date}
+                  {reportModal.isSummaryOnly ? ' (Saved summary from older run)' : ''}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  className="btn btn-primary"
+                  style={{ fontSize: 12, padding: '6px 12px' }}
+                  onClick={() => handleExportRun(reportModal.record, 'report')}
+                >
+                  <Download size={14} strokeWidth={1.75} />
+                  Download .md
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => setReportModal(null)}
+                  title="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <pre
+              style={{
+                flex: 1,
+                overflowY: 'auto',
+                margin: 0,
+                padding: 14,
+                borderRadius: 8,
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-subtle)',
+                fontSize: 12.5,
+                lineHeight: 1.6,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {reportModal.markdown}
+            </pre>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
