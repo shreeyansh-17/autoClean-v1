@@ -38,15 +38,7 @@ import pandas as pd
 # Existing autoclean backend imports
 from autoclean.loader import load_data, save_data, _detect_encoding
 from autoclean.placeholders import normalize_placeholders
-from autoclean.profiler import profile_dataframe
-from autoclean.row_analyzer import analyze_rows
-from autoclean.issue_detector import detect_issues
-from autoclean.llm_engine import get_cleaning_plan, repair_rejected_actions
-from autoclean.validator import validate_plan
-from autoclean.fallback import build_fallback_plan
-from autoclean.executor import execute_plan
-from autoclean.postcheck import check_cleaned
-from autoclean.report import generate_report
+from autoclean.pipeline import build_annotated_profile, plan_and_validate, finalize_cleaning
 import config
 
 log = logging.getLogger("autoclean.api")
@@ -497,24 +489,10 @@ class AutoCleanAPI:
 
         df = self.session.normalized_df if self.session.normalized_df is not None else self.session.original_df
 
-        # 1. Profile dataframe
-        dataset_profile = profile_dataframe(df)
+        # 1-3. Shared profile, row analysis, and issue detection
+        dataset_profile, row_analysis, annotated_profile = build_annotated_profile(df)
         self.session.profile = dataset_profile
-
-        # 2. Row-level analysis
-        row_analysis = analyze_rows(df)
         self.session.row_analysis = row_analysis
-
-        # 3. Issue detection
-        annotated = detect_issues(df, dataset_profile)
-        annotated_profile = {
-            "row_count": dataset_profile["row_count"],
-            "column_count": dataset_profile["column_count"],
-            "duplicate_row_count": dataset_profile["duplicate_row_count"],
-            "dataset_issues": annotated["dataset_issues"],
-            "row_analysis": row_analysis,
-            "columns": annotated["columns"],
-        }
         self.session.annotated_profile = annotated_profile
 
         # Build column stats list
@@ -613,55 +591,24 @@ class AutoCleanAPI:
                 annotated = self.session.annotated_profile
                 self._tasks[task_id]["progress"] = 30
                 known_cols = list(self.session.original_df.columns)
-
-                if not use_ai:
-                    fallback_plan = build_fallback_plan(annotated)
-                    validation_result = validate_plan(fallback_plan, known_cols)
-                    plan_source = "fallback"
-                    llm_error = None
-                else:
-                    # Privacy check: omit sample values if configured
-                    llm_input_profile = dict(annotated)
-                    if not config.SEND_SAMPLE_VALUES:
-                        llm_input_profile["columns"] = [
-                            {k: v for k, v in c.items() if k != "sample_values"}
-                            for c in llm_input_profile["columns"]
-                        ]
-
-                    raw_plan = get_cleaning_plan(llm_input_profile)
-                    llm_error = raw_plan.get("error") if isinstance(raw_plan, dict) else "Non-JSON response"
-                    self._tasks[task_id]["progress"] = 65
-
-                    validation_result = validate_plan(raw_plan, known_cols)
-                    plan_source = "llm"
-
-                    # Repair pass if rejected actions exist (pruning repaired items from rejected list)
-                    if validation_result.rejected and not llm_error:
-                        repair = repair_rejected_actions(llm_input_profile, validation_result.rejected)
-                        if repair.get("actions"):
-                            fixed = validate_plan(repair, known_cols)
-                            still_rejected = list(validation_result.rejected)
-                            for new in fixed.valid_actions:
-                                for i, r in enumerate(still_rejected):
-                                    raw = r.get("raw")
-                                    if isinstance(raw, dict) and raw.get("action") == new.action:
-                                        del still_rejected[i]
-                                        break
-                            validation_result.valid_actions.extend(fixed.valid_actions)
-                            validation_result.rejected = still_rejected + fixed.rejected
-                            if fixed.valid_actions:
-                                plan_source = "llm+repair"
-
-                    # Fallback to rule-based plan if LLM failed
-                    if config.FALLBACK_ON_LLM_FAILURE and (llm_error or not validation_result.valid_actions):
-                        fallback_plan = build_fallback_plan(annotated)
-                        validation_result = validate_plan(fallback_plan, known_cols)
-                        plan_source = "fallback"
+                validation_result, plan_source, llm_error = plan_and_validate(
+                    annotated,
+                    known_cols,
+                    use_ai=use_ai,
+                    progress_cb=lambda p: self._tasks[task_id].__setitem__("progress", p),
+                )
 
                 # Apply UploadPage cleaning configuration filters
                 impute_actions = {"impute_mean", "impute_median", "impute_mode", "impute_constant"}
                 dedup_actions = {"drop_duplicates", "drop_near_duplicate_rows"}
-                normalize_actions = {"fix_dtype", "standardize_date_format", "extract_number", "normalize_casing"}
+                normalize_actions = {
+                    "fix_dtype",
+                    "standardize_date_format",
+                    "extract_number",
+                    "normalize_casing",
+                    "merge_similar_categories",
+                    "split_composite_value",
+                }
 
                 filtered_actions = []
                 for act in validation_result.valid_actions:
@@ -707,8 +654,8 @@ class AutoCleanAPI:
                         col_item = next((c for c in self.session.profile["columns"] if c["column"] == col), None) if self.session.profile else None
                         if col_item:
                             if "impute" in act_type:
-                                affected_rows = col_item.get("missing_count", 0)
-                            elif act_type == "clip_outliers":
+                                affected_rows = col_item.get("non_sparse_missing_count", col_item.get("missing_count", 0))
+                            elif act_type in ("clip_outliers", "flag_outliers"):
                                 affected_rows = (col_item.get("numeric_stats") or {}).get("outlier_count", 0)
                             else:
                                 affected_rows = len(self.session.original_df)
@@ -738,6 +685,7 @@ class AutoCleanAPI:
                             "fill_value": act.fill_value,
                             "threshold": act.threshold,
                             "min_outlier_cols": act.min_outlier_cols,
+                            "group_by": act.group_by,
                         },
                         "action_model": act,
                     }
@@ -808,30 +756,25 @@ class AutoCleanAPI:
 
                 self._tasks[task_id]["progress"] = 30
 
-                # 2. Execute plan
+                # 2-4. Execute plan, post-check, and generate report via shared pipeline helper
                 df_to_clean = self.session.normalized_df.copy() if self.session.normalized_df is not None else self.session.original_df.copy()
-                cleaned_df, execution_log = execute_plan(df_to_clean, actions_to_execute)
-
-                self._tasks[task_id]["progress"] = 65
-
-                # 3. Collect removed rows
-                from autoclean.pipeline import _collect_removed_rows
-                removed_rows = _collect_removed_rows(self.session.original_df, execution_log)
-                post_check = check_cleaned(cleaned_df)
-
-                # 4. Generate report
-                report_markdown = generate_report(
+                pipeline_res = finalize_cleaning(
                     original_df=self.session.original_df,
-                    cleaned_df=cleaned_df,
-                    execution_log=execution_log,
+                    df_to_clean=df_to_clean,
+                    actions=actions_to_execute,
                     rejected_actions=self.session.rejected_actions,
                     llm_error=self.session.llm_error,
                     row_analysis=self.session.row_analysis,
-                    removed_rows=removed_rows,
                     placeholder_counts=self.session.placeholder_counts,
-                    post_check=post_check,
                     plan_source=self.session.plan_source,
+                    progress_cb=lambda p: self._tasks[task_id].__setitem__("progress", p),
                 )
+
+                cleaned_df = pipeline_res.cleaned_df
+                execution_log = pipeline_res.execution_log
+                removed_rows = pipeline_res.removed_rows
+                post_check = pipeline_res.post_check
+                report_markdown = pipeline_res.report_markdown
 
                 self.session.cleaned_df = cleaned_df
                 self.session.execution_log = execution_log

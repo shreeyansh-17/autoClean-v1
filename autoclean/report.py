@@ -77,8 +77,20 @@ def generate_report(
     for e in applied:
         lines.append(f"\n### `{e['column']}` — {e['action']}")
         lines.append(f"- **Reason (LLM):** {e['reason']}")
-        detail_str = ", ".join(f"{k}={v}" for k, v in e["detail"].items() if not k.startswith("_"))
+        detail_str = ", ".join(
+            f"{k}={v}" for k, v in e["detail"].items() if not k.startswith("_") and k != "imputed_records"
+        )
         lines.append(f"- **Result:** {detail_str}")
+        imputed_records = e["detail"].get("imputed_records") or []
+        if imputed_records:
+            entries = []
+            for rec in imputed_records:
+                pos = rec.get("row_position")
+                idx = rec.get("row_index")
+                loc = f"row {pos}" if idx == pos else f"row {pos} (raw index {idx})"
+                old_v = "NaN" if rec.get("old_value") is None else repr(rec.get("old_value"))
+                entries.append(f"{loc}: {old_v} -> {rec.get('new_value')!r}")
+            lines.append(f"- **Imputed rows:** {'; '.join(entries)}")
 
     skipped_or_failed = [e for e in execution_log if e["status"] != "applied"]
     if skipped_or_failed:

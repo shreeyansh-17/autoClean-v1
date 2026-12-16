@@ -18,12 +18,15 @@ ALLOWED_ACTIONS = {
     "impute_mode",
     "impute_constant",
     "clip_outliers",
+    "flag_outliers",
     "drop_column",
     "strip_whitespace",
     "normalize_casing",
     "standardize_date_format",
     "fix_dtype",
     "extract_number",
+    "merge_similar_categories",
+    "split_composite_value",
     "no_action",
     # row-wise actions (use column "*"; they act on whole rows, not one column)
     "drop_empty_rows",
@@ -61,14 +64,16 @@ class CleaningAction(BaseModel):
     reason: str
     # optional, action-specific parameters
     target_format: Optional[str] = None
-    method: Optional[str] = None  # e.g. "iqr" or "zscore" for clip_outliers
+    method: Optional[str] = None  # e.g. "iqr" or "zscore" for clip_outliers / flag_outliers
     fill_value: Optional[str] = None  # for impute_constant
     target_dtype: Optional[str] = None  # for fix_dtype
     casing: Optional[str] = None  # "lower" | "upper" | "title" for normalize_casing
     dayfirst: Optional[bool] = None  # standardize_date_format: True for DD/MM, False for MM/DD (default: infer)
-    multiplier: Optional[float] = None  # clip_outliers: IQR multiplier or z-score cutoff (default 3)
+    multiplier: Optional[float] = None  # clip_outliers / flag_outliers: IQR multiplier or z-score cutoff (default 3)
     threshold: Optional[float] = None  # drop_sparse_rows: max fraction of blank cells (0-1) a row may have
     min_outlier_cols: Optional[int] = None  # drop_outlier_rows: min # of extreme numeric columns
+    group_by: Optional[str] = None  # impute_mean/median/mode: optional categorical column for group-wise imputation
+    similarity_threshold: Optional[float] = None  # merge_similar_categories: SequenceMatcher ratio in (0.5, 1.0]
 
     @field_validator("method")
     @classmethod
@@ -122,6 +127,13 @@ class CleaningAction(BaseModel):
             raise ValueError("min_outlier_cols must be >= 1")
         return v
 
+    @field_validator("similarity_threshold")
+    @classmethod
+    def similarity_threshold_in_range(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None and not (0.5 < v <= 1.0):
+            raise ValueError("similarity_threshold must be in (0.5, 1.0]")
+        return v
+
     @field_validator("action")
     @classmethod
     def action_must_be_allowed(cls, v: str) -> str:
@@ -162,6 +174,12 @@ def validate_plan(raw_plan: dict, known_columns: list[str]) -> ValidationResult:
         if action.action not in ROW_ACTIONS and action.column not in known_columns:
             rejected.append(
                 {"raw": item, "error": f"Unknown column '{action.column}'"}
+            )
+            continue
+
+        if action.group_by is not None and action.group_by not in known_columns:
+            rejected.append(
+                {"raw": item, "error": f"Unknown group_by column '{action.group_by}'"}
             )
             continue
 

@@ -25,13 +25,15 @@ preamble, no markdown code fences, in exactly this shape:
       "reason": "<short reason, one sentence>",
       "target_format": "<optional, one of: YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY, DD-MM-YYYY, YYYY/MM/DD, DD-Mon-YYYY; only for standardize_date_format>",
       "dayfirst": "<optional true/false, only for standardize_date_format; omit to infer from the data>",
-      "method": "<optional, 'iqr' or 'zscore', only for clip_outliers>",
-      "multiplier": "<optional number > 0, only for clip_outliers; default 3 (IQR multiplier or z cutoff)>",
+      "method": "<optional, 'iqr' or 'zscore', only for clip_outliers or flag_outliers>",
+      "multiplier": "<optional number > 0, only for clip_outliers or flag_outliers; default 3 (IQR multiplier or z cutoff)>",
       "fill_value": "<optional, only for impute_constant>",
       "target_dtype": "<optional, one of: int, float, str, bool; only for fix_dtype>",
       "casing": "<optional, 'auto'|'lower'|'upper'|'title', only for normalize_casing; prefer 'auto'>",
       "threshold": "<optional number 0-1, only for drop_sparse_rows: max fraction of blank cells a row may have>",
-      "min_outlier_cols": "<optional integer >= 1, only for drop_outlier_rows>"
+      "min_outlier_cols": "<optional integer >= 1, only for drop_outlier_rows>",
+      "group_by": "<optional categorical column name for group-wise impute_mean/impute_median/impute_mode>",
+      "similarity_threshold": "<optional number in (0.5, 1.0], default 0.85, only for merge_similar_categories>"
     }}
   ]
 }}
@@ -44,7 +46,14 @@ which row actions to apply and their strictness; the code picks the exact rows.
 
 Rules:
 - Only propose one action per column per pass unless clearly independent (e.g. \
-strip_whitespace AND normalize_casing can both apply to the same text column).
+strip_whitespace AND normalize_casing can both apply to the same text column; \
+similarly, parsing via split_composite_value / extract_number / fix_dtype AND \
+imputation via impute_mode / impute_median SHOULD both be planned when \
+non_sparse_missing_count > 0).
+- If a column has non_sparse_missing_count == 0, do NOT plan impute_* on it (its nulls \
+only sit inside blank/sparse rows already removed by drop_empty_rows / drop_sparse_rows). \
+Conversely, if non_sparse_missing_count > 0 (e.g. <= 20%), plan imputation or \
+drop_rows_if_missing so single missing values do not carry over.
 - If a column has no real issues, either omit it or use "no_action".
 - Prefer imputation over dropping rows unless the column looks like a required \
 identifier (email, id, key) with missing values.
@@ -56,10 +65,24 @@ most common spelling). Never use "title"/"upper"/"lower" on columns holding code
 names or units (CPU/GPU strings, SKUs) since that corrupts them.
 - If a column has the issue "numeric_stored_as_text" use fix_dtype with target_dtype "float" \
 (or "int" for whole numbers).
-- If a column has the issue "numeric_values_with_units" (e.g. 8GB, 1.37kg) use \
-extract_number to turn it into a number; do NOT drop the column.
-- clip_outliers is lossy: only use it when outliers look like errors, not genuine \
-high values (prices, salaries); otherwise leave the column alone.
+- If a column has the issue "numeric_values_with_units" (e.g. 8GB, 1.37kg) OR \
+"currency_values" (e.g. $1,200, ₹40,000) use extract_number to turn it into a number; \
+do NOT drop the column.
+- If a column has the issue "composite_numeric_text" (e.g. 128GB SSD, 1TB HDD) use \
+split_composite_value (NOT extract_number) to split it into numeric size and descriptor columns.
+- If a column has the issue "similar_categories_present" (e.g. 'Machine Learnin' vs \
+'Machine Learning') use merge_similar_categories (often after strip_whitespace). NEVER \
+propose merge_similar_categories on hardware spec, dimension, or model columns (e.g. \
+ScreenResolution, Cpu, Gpu) where strings differ by numeric specs or dimensions.
+- Prefer impute_median over impute_mean when numeric_stats.skewness has |skewness| > 1.0; \
+use group_by with a clean low-cardinality categorical column (e.g. TypeName, Brand, Category) \
+whenever missingness is low (<= 5%) and a category predicts the value well (such as Memory or \
+Price by TypeName).
+- NEVER use clip_outliers on discrete tier columns (e.g. Ram: 4/8/16/32/64), hardware \
+dimensions/specs (e.g. Inches, Weight), or genuine skewed/monetary values (e.g. Price, Salary, \
+Revenue), and NEVER pass multiplier < 3 for IQR clipping. Prefer flag_outliers (adds \
+<col>_is_outlier and combined is_outlier without mutating values) whenever outliers_present \
+appears, reserving clip_outliers strictly for proven impossible sensor/entry errors.
 - Row-wise rules: always use drop_empty_rows when row_analysis shows fully empty \
 rows (never impute them into fake records). Use drop_duplicates for exact \
 duplicates and drop_near_duplicate_rows only if near-duplicates exceed exact ones. \

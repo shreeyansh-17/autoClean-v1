@@ -36,20 +36,10 @@ class PipelineResult:
     removed_rows: pd.DataFrame | None = None  # rows dropped by row-wise actions, with the action that removed them
 
 
-def run_pipeline(input_path: str) -> PipelineResult:
-    """Run the full cleaning pipeline on a file and return the result in-memory."""
-    # 1. Load
-    original_df = load_data(input_path)
-    # placeholders like "?" become real NaN so profiling, row analysis and cleaning see them as missing
-    df, placeholder_counts = normalize_placeholders(original_df)
-
-    # 2. Profile
+def build_annotated_profile(df: pd.DataFrame) -> tuple[dict, dict, dict]:
+    """Profile dataframe, analyze row-level anomalies, and detect column issues."""
     dataset_profile = profile_dataframe(df)
-
-    # 2b. Row-wise analysis (counts only; no raw rows leave this step)
     row_analysis = analyze_rows(df)
-
-    # 3. Detect issues (rule-based, pre-LLM)
     annotated = detect_issues(df, dataset_profile)
     annotated_profile = {
         "row_count": dataset_profile["row_count"],
@@ -59,28 +49,41 @@ def run_pipeline(input_path: str) -> PipelineResult:
         "row_analysis": row_analysis,
         "columns": annotated["columns"],
     }
+    return dataset_profile, row_analysis, annotated_profile
+
+
+def plan_and_validate(
+    annotated_profile: dict,
+    known_columns: list[str],
+    use_ai: bool = True,
+    progress_cb=None,
+):
+    """Run LLM planning, validation, single-pass repair, and rule-based fallback."""
+    if not use_ai:
+        fallback_plan = build_fallback_plan(annotated_profile)
+        return validate_plan(fallback_plan, known_columns), "fallback", None
+
+    llm_input_profile = dict(annotated_profile)
     if not config.SEND_SAMPLE_VALUES:
         # privacy mode: the LLM sees stats and issue tags only, never real cell values
-        annotated_profile["columns"] = [
-            {k: v for k, v in c.items() if k != "sample_values"} for c in annotated_profile["columns"]
+        llm_input_profile["columns"] = [
+            {k: v for k, v in c.items() if k != "sample_values"} for c in llm_input_profile["columns"]
         ]
 
-    # 4. LLM decision engine
-    raw_plan = get_cleaning_plan(annotated_profile)
+    raw_plan = get_cleaning_plan(llm_input_profile)
     llm_error = raw_plan.get("error") if isinstance(raw_plan, dict) else "LLM plan was not a JSON object"
+    if progress_cb:
+        progress_cb(65)
 
-    # 5. Validate plan
-    known_columns = list(df.columns)
     validation_result = validate_plan(raw_plan, known_columns)
     plan_source = "llm"
 
-    # 5b. Re-prompt once for corrected versions of rejected actions (architecture: never silently guess)
+    # Re-prompt once for corrected versions of rejected actions (architecture: never silently guess)
     if validation_result.rejected and not llm_error:
-        repair = repair_rejected_actions(annotated_profile, validation_result.rejected)
+        repair = repair_rejected_actions(llm_input_profile, validation_result.rejected)
         if repair.get("actions"):
             fixed = validate_plan(repair, known_columns)
             # Each repaired action replaces one outstanding rejection of the same action type
-            # (the column name may legitimately have changed, e.g. a corrected typo).
             still_rejected = list(validation_result.rejected)
             for new in fixed.valid_actions:
                 for i, r in enumerate(still_rejected):
@@ -93,23 +96,51 @@ def run_pipeline(input_path: str) -> PipelineResult:
             if fixed.valid_actions:
                 plan_source = "llm+repair"
 
-    # 5c. LLM unavailable/failed and nothing usable came back: safe rule-based plan
-    if config.FALLBACK_ON_LLM_FAILURE and llm_error and not validation_result.valid_actions:
-        validation_result = validate_plan(build_fallback_plan(annotated_profile), known_columns)
-        plan_source = "fallback"
+    # LLM unavailable/failed and nothing usable came back: safe rule-based plan
+    if config.FALLBACK_ON_LLM_FAILURE and (llm_error or not validation_result.valid_actions):
+        if llm_error and not validation_result.valid_actions:
+            validation_result = validate_plan(build_fallback_plan(annotated_profile), known_columns)
+            plan_source = "fallback"
 
-    # 6. Execute
-    cleaned_df, execution_log = execute_plan(df, validation_result.valid_actions)
+    return validation_result, plan_source, llm_error
+
+
+def finalize_cleaning(
+    original_df: pd.DataFrame,
+    df_to_clean: pd.DataFrame,
+    actions: list,
+    rejected_actions: list,
+    llm_error: str | None,
+    row_analysis: dict | None,
+    placeholder_counts: dict | None,
+    plan_source: str = "llm",
+    progress_cb=None,
+) -> PipelineResult:
+    """Execute actions, collect removed rows, run post-check, and build the markdown report."""
+    cleaned_df, execution_log = execute_plan(df_to_clean, actions)
+    if progress_cb:
+        progress_cb(65)
 
     removed_rows = _collect_removed_rows(original_df, execution_log)
     post_check = check_cleaned(cleaned_df)
-
-    # 7. Report
     report_markdown = generate_report(
         original_df=original_df,
         cleaned_df=cleaned_df,
         execution_log=execution_log,
-        rejected_actions=validation_result.rejected,
+        rejected_actions=rejected_actions,
+        llm_error=llm_error,
+        row_analysis=row_analysis,
+        removed_rows=removed_rows,
+        placeholder_counts=placeholder_counts,
+        post_check=post_check,
+        plan_source=plan_source,
+    )
+    return PipelineResult(
+        original_df=original_df,
+        cleaned_df=cleaned_df,
+        report_markdown=report_markdown,
+        execution_log=execution_log,
+        rejected_actions=rejected_actions,
         llm_error=llm_error,
         row_analysis=row_analysis,
         removed_rows=removed_rows,
@@ -118,17 +149,31 @@ def run_pipeline(input_path: str) -> PipelineResult:
         plan_source=plan_source,
     )
 
-    return PipelineResult(
+
+def run_pipeline(input_path: str) -> PipelineResult:
+    """Run the full cleaning pipeline on a file and return the result in-memory."""
+    # 1. Load
+    original_df = load_data(input_path)
+    # placeholders like "?" become real NaN so profiling, row analysis and cleaning see them as missing
+    df, placeholder_counts = normalize_placeholders(original_df)
+
+    # 2 & 3. Profile, Row Analysis & Issue Detection
+    _, row_analysis, annotated_profile = build_annotated_profile(df)
+
+    # 4 & 5. Plan, Validate, Repair, and Fallback
+    validation_result, plan_source, llm_error = plan_and_validate(
+        annotated_profile, list(df.columns)
+    )
+
+    # 6 & 7. Execute, Post-Check, and Report
+    return finalize_cleaning(
         original_df=original_df,
-        cleaned_df=cleaned_df,
-        report_markdown=report_markdown,
-        execution_log=execution_log,
+        df_to_clean=df,
+        actions=validation_result.valid_actions,
         rejected_actions=validation_result.rejected,
         llm_error=llm_error,
         row_analysis=row_analysis,
-        removed_rows=removed_rows,
         placeholder_counts=placeholder_counts,
-        post_check=post_check,
         plan_source=plan_source,
     )
 

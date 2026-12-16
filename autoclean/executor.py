@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from autoclean import row_analyzer as ra
+from autoclean.issue_detector import are_similar_categories, is_spec_category_column
 from autoclean.validator import DATE_FORMATS, CleaningAction
 
 class ExecutionLog(dict):
@@ -69,39 +70,102 @@ def _numeric_or_raise(df: pd.DataFrame, col: str) -> pd.Series:
     return numeric
 
 
+def _group_impute_numeric(
+    df: pd.DataFrame, numeric: pd.Series, col: str, group_by: str | None, stat: str
+) -> tuple[pd.Series, float, int]:
+    """Fill missing numeric values globally or per group_by category with global fallback."""
+    global_fill = numeric.mean() if stat == "mean" else numeric.median()
+    count = int(df[col].isna().sum())
+    if group_by and group_by in df.columns and group_by != col:
+        grouped = numeric.groupby(df[group_by]).transform(stat)
+        filled = numeric.fillna(grouped).fillna(global_fill)
+    else:
+        filled = numeric.fillna(global_fill)
+    return filled, float(global_fill), count
+
+
+def _record_imputations(was_missing: pd.Series, filled: pd.Series, limit: int = 25) -> list[dict]:
+    """Capture an audit list of imputed rows (row_index, row_position, old_value=None, new_value)."""
+    records: list[dict] = []
+    for pos, (idx, is_na) in enumerate(was_missing.items()):
+        if not is_na:
+            continue
+        new_val = filled.iloc[pos]
+        if pd.isna(new_val):
+            continue
+        if hasattr(new_val, "item"):
+            new_val = new_val.item()
+        row_id = int(idx) if isinstance(idx, (int, np.integer)) else str(idx)
+        records.append({
+            "row_index": row_id,
+            "row_position": pos,
+            "old_value": None,
+            "new_value": new_val,
+        })
+        if len(records) >= limit:
+            break
+    return records
+
+
 def _impute_mean(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
     col = action.column
+    was_missing = df[col].isna()
     numeric = _numeric_or_raise(df, col)
-    fill = numeric.mean()
-    count = int(df[col].isna().sum())
-    df[col] = numeric.fillna(fill)
-    return df, ExecutionLog(values_filled=count, fill_value=round(float(fill), 4))
+    filled, fill, count = _group_impute_numeric(df, numeric, col, action.group_by, "mean")
+    df[col] = filled
+    extra = {"group_by": action.group_by} if action.group_by else {}
+    records = _record_imputations(was_missing, filled)
+    if records:
+        extra["imputed_records"] = records
+    return df, ExecutionLog(values_filled=count, fill_value=round(fill, 4), **extra)
 
 
 def _impute_median(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
     col = action.column
+    was_missing = df[col].isna()
     numeric = _numeric_or_raise(df, col)
-    fill = numeric.median()
-    count = int(df[col].isna().sum())
-    df[col] = numeric.fillna(fill)
-    return df, ExecutionLog(values_filled=count, fill_value=round(float(fill), 4))
+    filled, fill, count = _group_impute_numeric(df, numeric, col, action.group_by, "median")
+    df[col] = filled
+    extra = {"group_by": action.group_by} if action.group_by else {}
+    records = _record_imputations(was_missing, filled)
+    if records:
+        extra["imputed_records"] = records
+    return df, ExecutionLog(values_filled=count, fill_value=round(fill, 4), **extra)
 
 
 def _impute_mode(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
     col = action.column
+    was_missing = df[col].isna()
     mode_vals = df[col].mode(dropna=True)
     if mode_vals.empty:
         return df, ExecutionLog(values_filled=0, note="no mode available")
-    fill = mode_vals.iloc[0]
-    count = int(df[col].isna().sum())
-    df[col] = df[col].fillna(fill)
-    return df, ExecutionLog(values_filled=count, fill_value=str(fill))
+    global_fill = mode_vals.iloc[0]
+    count = int(was_missing.sum())
+    if action.group_by and action.group_by in df.columns and action.group_by != col:
+        group_modes = df.groupby(action.group_by)[col].transform(
+            lambda s: s.mode(dropna=True).iloc[0] if not s.mode(dropna=True).empty else global_fill
+        )
+        filled = df[col].fillna(group_modes).fillna(global_fill)
+        df[col] = filled
+        extra: dict = {"group_by": action.group_by}
+        records = _record_imputations(was_missing, filled)
+        if records:
+            extra["imputed_records"] = records
+        return df, ExecutionLog(values_filled=count, fill_value=str(global_fill), **extra)
+    filled = df[col].fillna(global_fill)
+    df[col] = filled
+    extra = {}
+    records = _record_imputations(was_missing, filled)
+    if records:
+        extra["imputed_records"] = records
+    return df, ExecutionLog(values_filled=count, fill_value=str(global_fill), **extra)
 
 
 def _impute_constant(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
     col = action.column
+    was_missing = df[col].isna()
     fill = action.fill_value if action.fill_value is not None else ""
-    count = int(df[col].isna().sum())
+    count = int(was_missing.sum())
     if pd.api.types.is_numeric_dtype(df[col]):
         # keep a numeric column numeric: convert the fill value or refuse
         try:
@@ -110,30 +174,94 @@ def _impute_constant(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataF
             raise ValueError(f"fill_value {fill!r} is not numeric but column '{col}' is numeric")
         if pd.api.types.is_integer_dtype(df[col]) and fill.is_integer():
             fill = int(fill)
-    df[col] = df[col].fillna(fill)
-    return df, ExecutionLog(values_filled=count, fill_value=fill)
+    filled = df[col].fillna(fill)
+    df[col] = filled
+    extra = {}
+    records = _record_imputations(was_missing, filled)
+    if records:
+        extra["imputed_records"] = records
+    return df, ExecutionLog(values_filled=count, fill_value=fill, **extra)
+
+
+_PROTECTED_NUMERIC_NAME_RE = re.compile(
+    r"(?:^|_)(?:ram|memory|inches|screen|size|width|height|weight|price|salary|cost|revenue|income|amount|fee)(?:$|_)",
+    re.IGNORECASE,
+)
+
+
+def _outlier_bounds(numeric: pd.Series, method: str, k: float) -> tuple[float, float]:
+    """Compute (lower, upper) outlier fences for IQR or z-score detection."""
+    if method == "zscore":
+        mean, std = numeric.mean(), numeric.std()
+        return float(mean - k * std), float(mean + k * std)
+    q1, q3 = numeric.quantile(0.25), numeric.quantile(0.75)
+    iqr = q3 - q1
+    return float(q1 - k * iqr), float(q3 + k * iqr)
+
+
+def _should_refuse_clip(col: str, numeric: pd.Series, method: str, k: float) -> str | None:
+    """Block arbitrary IQR/tail clamping on discrete tiers or genuine skewed/spec distributions."""
+    valid = numeric.dropna()
+    n = len(valid)
+    if n < 30:
+        return None
+    nunique = int(valid.nunique())
+    if nunique <= 25 and (nunique / n) <= 0.05:
+        return (
+            f"column '{col}' holds discrete/repeating tiers ({nunique} unique values across {n} rows); "
+            "use 'flag_outliers' instead of snapping values to an arbitrary fence"
+        )
+    skew = float(valid.skew()) if n >= 3 else 0.0
+    if not pd.isna(skew) and abs(skew) > 1.5 and method == "iqr":
+        return (
+            f"column '{col}' is strongly skewed (skew={skew:.2f}); IQR clipping would distort genuine tail values "
+            "(use 'flag_outliers' instead)"
+        )
+    if k < 3.0 and _PROTECTED_NUMERIC_NAME_RE.search(col.strip()):
+        return (
+            f"column '{col}' looks like a hardware spec or monetary measure; refusing multiplier={k} clamping "
+            "(use 'flag_outliers' instead)"
+        )
+    return None
 
 
 def _clip_outliers(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
-    """Winsorise extreme values. Default is 3*IQR (or |z| > 3), not the textbook 1.5*IQR,
-    because 1.5*IQR flattens genuine high values (e.g. premium laptop prices).
-    """
+    """Winsorise extreme values. Default is 3*IQR (or |z| > 3), refusing discrete tiers & skewed specs."""
     col = action.column
     method = (action.method or "iqr").lower()
     k = action.multiplier if action.multiplier is not None else 3.0
     numeric = _numeric_or_raise(df, col)
-    if method == "zscore":
-        mean, std = numeric.mean(), numeric.std()
-        lower, upper = mean - k * std, mean + k * std
-    else:
-        q1, q3 = numeric.quantile(0.25), numeric.quantile(0.75)
-        iqr = q3 - q1
-        lower, upper = q1 - k * iqr, q3 + k * iqr
+    refusal = _should_refuse_clip(col, numeric, method, k)
+    if refusal:
+        raise ValueError(refusal)
+    lower, upper = _outlier_bounds(numeric, method, k)
     clipped_count = int(((numeric < lower) | (numeric > upper)).sum())
     df[col] = numeric.clip(lower=lower, upper=upper)
     return df, ExecutionLog(
         method=method, multiplier=k, values_clipped=clipped_count,
-        lower=round(float(lower), 4), upper=round(float(upper), 4),
+        lower=round(lower, 4), upper=round(upper, 4),
+    )
+
+
+def _flag_outliers(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
+    """Non-destructively flag outliers in `<col>_is_outlier` and aggregate `is_outlier` without mutating values."""
+    col = action.column
+    method = (action.method or "iqr").lower()
+    k = action.multiplier if action.multiplier is not None else 3.0
+    numeric = _numeric_or_raise(df, col)
+    lower, upper = _outlier_bounds(numeric, method, k)
+    mask = ((numeric < lower) | (numeric > upper)).fillna(False).astype(bool)
+    flag_col = f"{col}_is_outlier"
+    df[flag_col] = mask
+    df["is_outlier"] = (df["is_outlier"].astype(bool) | mask) if "is_outlier" in df.columns else mask
+    flagged_count = int(mask.sum())
+    return df, ExecutionLog(
+        method=method,
+        multiplier=k,
+        values_flagged=flagged_count,
+        flag_column=flag_col,
+        lower=round(lower, 4),
+        upper=round(upper, 4),
     )
 
 
@@ -351,6 +479,122 @@ def _extract_number(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFr
     return df, ExecutionLog(unit=unit_label, values_converted=int(ok.sum()) + int(bare_ok.sum()), unparseable_set_to_missing=bad)
 
 
+_COMPOSITE_RE = re.compile(r"^\s*([-+]?\d[\d,]*\.?\d*)\s*([A-Za-z]+)\s+(.+?)\s*$")
+
+
+def _merge_similar_categories(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
+    """Merge near-identical / prefix-truncated text categories (e.g. 'Machine Learnin' -> 'Machine Learning').
+
+    Never merges values whose numeric tokens/dimensions differ (e.g. '2880x1800' vs '2560x1600'
+    or 'GTX 1050' vs 'GTX 1060') or edition suffixes (e.g. 'Windows 10' vs 'Windows 10 S').
+    """
+    col = action.column
+    threshold = action.similarity_threshold if action.similarity_threshold is not None else 0.85
+    s = df[col]
+    before = s.astype(str)
+    counts = s.dropna().astype(str).value_counts()
+    if len(counts) == 0:
+        return df, ExecutionLog(values_changed=0, categories_merged=0, threshold=threshold)
+
+    if is_spec_category_column(counts.index):
+        return df, ExecutionLog(
+            values_changed=0,
+            categories_merged=0,
+            threshold=threshold,
+            note="skipped: column predominantly contains numeric specs/identifiers",
+        )
+
+    # Order candidates by descending frequency, then longer label first so full labels beat truncations on ties
+    candidates = sorted(counts.index.tolist(), key=lambda v: (counts[v], len(v)), reverse=True)
+    canonical_list: list[str] = []
+    mapping: dict[str, str] = {}
+
+    for val in candidates:
+        low = val.strip().lower()
+        matched_target = None
+        for canon in canonical_list:
+            if low == canon.strip().lower() or are_similar_categories(val, canon, threshold):
+                matched_target = canon
+                break
+        if matched_target is not None:
+            if val != matched_target:
+                mapping[val] = matched_target
+        else:
+            canonical_list.append(val)
+
+    if mapping:
+        df[col] = s.map(lambda v: mapping.get(v, v) if isinstance(v, str) else v)
+
+    changed = int(((before != df[col].astype(str)) & df[col].notna()).sum())
+    return df, ExecutionLog(values_changed=changed, categories_merged=len(mapping), threshold=threshold)
+
+
+def _split_composite_value(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
+    """Split '<number><unit> <descriptor>' (incl. multi-drive '+' like '128GB SSD +  1TB HDD')
+    into '<col>_value' (total normalized float, e.g. 1152.0 GB) and '<col>_type' (e.g. 'SSD + HDD').
+    """
+    col = action.column
+    s = df[col]
+    present = s.notna()
+
+    parsed_rows: dict[Any, tuple[float, str, set[str]]] = {}
+    families_seen: set[str] = set()
+    units_seen: set[str] = set()
+
+    for idx_val, raw in s[present].items():
+        parts = [p.strip() for p in str(raw).split("+") if p.strip()]
+        total_val = 0.0
+        types: list[str] = []
+        row_units: set[str] = set()
+        valid = bool(parts)
+
+        for part in parts:
+            m = _COMPOSITE_RE.match(part)
+            if not m:
+                valid = False
+                break
+            num = float(m.group(1).replace(",", ""))
+            unit = m.group(2).lower()
+            desc = re.sub(r"\s+", " ", m.group(3).strip())
+            if unit in _UNIT_FACTORS:
+                fam, factor = _UNIT_FACTORS[unit]
+                families_seen.add(fam)
+                total_val += num * factor
+            else:
+                units_seen.add(unit)
+                total_val += num
+            row_units.add(unit)
+            if desc:
+                types.append(desc)
+
+        if valid:
+            parsed_rows[idx_val] = (round(total_val, 4), " + ".join(types), row_units)
+
+    if len(families_seen) > 1:
+        raise ValueError(f"'{col}' mixes unit families {sorted(families_seen)}; refused")
+
+    present_count = int(present.sum())
+    if not present_count or (len(parsed_rows) / present_count) < 0.5:
+        raise ValueError(f"column '{col}' does not match '<number><unit> <descriptor>' pattern")
+
+    val_col = f"{col}_value"
+    type_col = f"{col}_type"
+    val_series = pd.Series(np.nan, index=s.index, dtype="float64")
+    type_series = pd.Series(pd.NA, index=s.index, dtype="string")
+    for idx_val, (t_val, t_desc, _) in parsed_rows.items():
+        val_series.at[idx_val] = t_val
+        type_series.at[idx_val] = t_desc
+
+    df[val_col] = val_series
+    df[type_col] = type_series
+    unit_label = next(iter(families_seen)) if families_seen else ",".join(sorted(units_seen))
+    return df, ExecutionLog(
+        output_columns=[val_col, type_col],
+        unit=unit_label,
+        values_split=len(parsed_rows),
+    )
+
+
 def _no_action(df: pd.DataFrame, action: CleaningAction) -> tuple[pd.DataFrame, ExecutionLog]:
     return df, ExecutionLog(note="no action taken")
 
@@ -367,12 +611,15 @@ _ACTION_DISPATCH = {
     "impute_mode": _impute_mode,
     "impute_constant": _impute_constant,
     "clip_outliers": _clip_outliers,
+    "flag_outliers": _flag_outliers,
     "drop_column": _drop_column,
     "strip_whitespace": _strip_whitespace,
     "normalize_casing": _normalize_casing,
+    "merge_similar_categories": _merge_similar_categories,
     "standardize_date_format": _standardize_date_format,
     "fix_dtype": _fix_dtype,
     "extract_number": _extract_number,
+    "split_composite_value": _split_composite_value,
     "no_action": _no_action,
 }
 
@@ -392,6 +639,7 @@ _ROW_ACTION_ORDER = [
 _COLUMN_STAGE_ORDER = {
     "strip_whitespace": 0,
     "normalize_casing": 1,
+    "merge_similar_categories": 1,
     "standardize_date_format": 2,
     "extract_number": 2,
     "fix_dtype": 3,
@@ -400,9 +648,20 @@ _COLUMN_STAGE_ORDER = {
     "impute_mode": 4,
     "impute_constant": 4,
     "clip_outliers": 5,
+    "flag_outliers": 5,
+    "split_composite_value": 5,
     "drop_rows_if_missing": 6,
     "no_action": 6,
     "drop_column": 7,
+}
+
+_NORMALIZATION_ACTIONS = {
+    "strip_whitespace",
+    "normalize_casing",
+    "merge_similar_categories",
+    "standardize_date_format",
+    "extract_number",
+    "fix_dtype",
 }
 
 
@@ -420,11 +679,36 @@ def _order_actions(actions: list[CleaningAction]) -> list[CleaningAction]:
 def execute_plan(df: pd.DataFrame, actions: list[CleaningAction]) -> tuple[pd.DataFrame, list[dict]]:
     """Apply each validated action in sequence. Returns (cleaned_df, execution_log).
 
-    A failure in one action is caught and logged, not fatal to the rest of the plan.
+    If deduplication was planned alongside normalization steps (e.g. strip_whitespace,
+    normalize_casing, fix_dtype), automatically re-checks for newly exposed duplicates
+    before drop_column runs. A failure in one action is caught and logged, not fatal.
     """
     execution_log = []
+    ordered = _order_actions(actions)
+    has_dedup = any(a.action in ("drop_duplicates", "drop_near_duplicate_rows") for a in ordered)
+    normalized_applied = False
+    post_dedup_done = False
 
-    for action in _order_actions(actions):
+    def _run_post_dedup(cur_df: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
+        dup_mask = ra.find_duplicate_rows(cur_df)
+        if dup_mask.any():
+            next_df, detail = _drop_rows_by_mask(cur_df, dup_mask)
+            execution_log.append({
+                "column": "*",
+                "action": "drop_duplicates",
+                "reason": "re-deduplication after text/type normalization",
+                "status": "applied",
+                "detail": dict(detail),
+            })
+            return next_df, True
+        return cur_df, False
+
+    for idx_pos, action in enumerate(ordered):
+        # Run post-normalization deduplication right before dropping any columns
+        if action.action == "drop_column" and has_dedup and normalized_applied and not post_dedup_done:
+            df, _ = _run_post_dedup(df)
+            post_dedup_done = True
+
         handler = _ACTION_DISPATCH.get(action.action)
         if handler is None:
             execution_log.append({
@@ -448,6 +732,8 @@ def execute_plan(df: pd.DataFrame, actions: list[CleaningAction]) -> tuple[pd.Da
 
         try:
             df, detail = handler(df, action)
+            if action.action in _NORMALIZATION_ACTIONS:
+                normalized_applied = True
             execution_log.append({
                 "column": action.column,
                 "action": action.action,
@@ -455,6 +741,32 @@ def execute_plan(df: pd.DataFrame, actions: list[CleaningAction]) -> tuple[pd.Da
                 "status": "applied",
                 "detail": dict(detail),
             })
+            # If composite derived columns (<col>_value, <col>_type) already exist and no later
+            # split_composite_value is queued for this column, recompute them so they never go out of sync.
+            if (
+                action.action in ("impute_mode", "impute_constant")
+                and f"{action.column}_value" in df.columns
+                and f"{action.column}_type" in df.columns
+                and not any(
+                    a.action == "split_composite_value" and a.column == action.column
+                    for a in ordered[idx_pos + 1:]
+                )
+            ):
+                df, resync_detail = _split_composite_value(
+                    df,
+                    CleaningAction(
+                        column=action.column,
+                        action="split_composite_value",
+                        reason="re-derive composite columns after imputation",
+                    ),
+                )
+                execution_log.append({
+                    "column": action.column,
+                    "action": "split_composite_value",
+                    "reason": "re-derive composite columns after imputation",
+                    "status": "applied",
+                    "detail": dict(resync_detail),
+                })
         except Exception as e:
             execution_log.append({
                 "column": action.column,
@@ -463,5 +775,8 @@ def execute_plan(df: pd.DataFrame, actions: list[CleaningAction]) -> tuple[pd.Da
                 "status": "failed",
                 "detail": {"error": str(e)},
             })
+
+    if has_dedup and normalized_applied and not post_dedup_done:
+        df, _ = _run_post_dedup(df)
 
     return df, execution_log
