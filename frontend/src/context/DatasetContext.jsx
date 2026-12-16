@@ -44,7 +44,19 @@ export function DatasetProvider({ children }) {
   }, [])
 
   useEffect(() => {
-    refreshHistory()
+    if (api.isPyWebView()) {
+      refreshHistory()
+      return
+    }
+    const onReady = () => refreshHistory()
+    window.addEventListener('pywebviewready', onReady, { once: true })
+    const timer = setTimeout(() => {
+      refreshHistory()
+    }, 1500)
+    return () => {
+      window.removeEventListener('pywebviewready', onReady)
+      clearTimeout(timer)
+    }
   }, [refreshHistory])
 
   // Helper to poll background task
@@ -179,15 +191,26 @@ export function DatasetProvider({ children }) {
     }
   }, [refreshHistory])
 
-  // Export dataset
-  const exportFile = useCallback(async (exportType, targetPath = null) => {
+  // Export dataset (active session or specific archived runId)
+  const exportFile = useCallback(async (exportType, targetPath = null, runId = null) => {
     try {
-      const res = await api.exportDataset(exportType, targetPath)
+      const res = await api.exportDataset(exportType, targetPath, runId)
       return res
     } catch (err) {
       console.error('Export error:', err)
       throw err
     }
+  }, [])
+
+  // Load persisted results for a historical run into cleaningResults view
+  const loadHistoryResults = useCallback(async (runId) => {
+    if (!runId) return null
+    const res = await api.getHistoryResult(runId)
+    if (res && res.status === 'success') {
+      setCleaningResults(res)
+      return res
+    }
+    return res
   }, [])
 
   return (
@@ -216,6 +239,7 @@ export function DatasetProvider({ children }) {
         cleanError,
         runCleaning,
         exportFile,
+        loadHistoryResults,
         historyRecords,
         refreshHistory,
       }}

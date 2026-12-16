@@ -21,8 +21,9 @@ import io
 import json
 import logging
 import math
-import os
 import platform
+import re
+import shutil
 import sys
 import threading
 import time
@@ -40,7 +41,7 @@ from autoclean.profiler import profile_dataframe
 from autoclean.row_analyzer import analyze_rows
 from autoclean.issue_detector import detect_issues
 from autoclean.llm_engine import get_cleaning_plan, repair_rejected_actions
-from autoclean.validator import validate_plan, CleaningAction
+from autoclean.validator import validate_plan
 from autoclean.fallback import build_fallback_plan
 from autoclean.executor import execute_plan
 from autoclean.postcheck import check_cleaned
@@ -49,6 +50,7 @@ import config
 
 log = logging.getLogger("autoclean.api")
 HISTORY_FILE = config.USER_DATA_DIR / "history.json"
+RUNS_DIR = config.USER_DATA_DIR / "runs"
 
 # Auto-migrate legacy history file from working directory if present
 _legacy_hist = Path.cwd() / ".autoclean_history.json"
@@ -318,7 +320,6 @@ class AutoCleanAPI:
 
             if is_single_col or (other_mostly_null and has_embedded_sep):
                 try:
-                    import re
                     sample_lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                     data_lines = [l for l in sample_lines[1:] if l.strip()][:10]
                     detected_sep = None
@@ -661,7 +662,7 @@ class AutoCleanAPI:
                         "priority": priority,
                         "affected_rows": affected_rows,
                         "confidence": 95 if plan_source == "llm" else 88,
-                        "approved": True,  # approved by default
+                        "approved": False,  # require explicit user approval before execution
                         "parameters": {
                             "target_format": act.target_format,
                             "target_dtype": act.target_dtype,
@@ -732,7 +733,7 @@ class AutoCleanAPI:
                 actions_to_execute = []
                 for rec in self.session.recommendations:
                     is_selected = (
-                        (selected_action_ids is None and rec.get("approved", True))
+                        (selected_action_ids is None and rec.get("approved", False))
                         or (selected_action_ids is not None and rec["id"] in selected_action_ids)
                     )
                     if is_selected and "action_model" in rec:
@@ -771,19 +772,31 @@ class AutoCleanAPI:
                 self.session.post_check = post_check
                 self.session.report_markdown = report_markdown
 
+                results_payload = self.get_cleaning_results()
+                run_id = uuid.uuid4().hex[:12]
+                archive_info = self._archive_run_artifacts(
+                    run_id=run_id,
+                    cleaned_df=cleaned_df,
+                    removed_rows=removed_rows,
+                    report_markdown=report_markdown,
+                    results_payload=results_payload,
+                )
+
                 # 5. Persist run to local history
                 self._append_to_history(
+                    run_id=run_id,
                     file_name=self.session.file_name or "dataset",
                     original_rows=len(self.session.original_df),
                     cleaned_rows=len(cleaned_df),
                     issues_resolved=len([e for e in execution_log if e.get("status") == "applied"]),
                     removed_rows_count=len(removed_rows),
                     report_markdown=report_markdown,
+                    archive_info=archive_info,
                 )
 
                 self._tasks[task_id]["progress"] = 100
                 self._tasks[task_id]["status"] = "completed"
-                self._tasks[task_id]["result"] = self.get_cleaning_results()
+                self._tasks[task_id]["result"] = results_payload
             except Exception as e:
                 log.error("Cleaning execution failed: %s", e, exc_info=True)
                 self._tasks[task_id]["status"] = "failed"
@@ -850,11 +863,21 @@ class AutoCleanAPI:
     # 7. Dataset Exporting & Reports
     # ------------------------------------------------------------------
 
-    def export_dataset(self, export_type: str = "cleaned", target_path: str | None = None) -> dict:
+    def export_dataset(
+        self,
+        export_type: str = "cleaned",
+        target_path: str | None = None,
+        run_id: str | None = None,
+    ) -> dict:
         """
         Exports cleaned dataset, dropped rows, or markdown report to disk.
+        When run_id is provided, exports the archived artifacts for that specific
+        historical run rather than the active in-memory session.
         If target_path is not given, prompts user with native save dialog.
         """
+        if run_id:
+            return self._export_archived_run(run_id=str(run_id), export_type=export_type, target_path=target_path)
+
         if self.session.cleaned_df is None and export_type == "cleaned":
             raise ValueError("No cleaned dataset available to export.")
 
@@ -898,28 +921,120 @@ class AutoCleanAPI:
             "file_size_kb": round(dest.stat().st_size / 1024, 2),
         }
 
+    def _export_archived_run(
+        self, run_id: str, export_type: str = "cleaned", target_path: str | None = None
+    ) -> dict:
+        """Exports a cleaned dataset, removed rows CSV, or report from a specific archived run."""
+        history = self._read_history_records()
+        record = next((r for r in history if str(r.get("run_id") or r.get("id")) == run_id), None)
+        if not record:
+            return {"status": "error", "message": f"History record '{run_id}' not found."}
+
+        run_dir = RUNS_DIR / str(record.get("run_id") or run_id)
+        stem = Path(record.get("name") or "dataset").stem
+
+        artifact_map = {
+            "cleaned": (run_dir / "cleaned.csv", f"{stem}_cleaned.csv", "csv"),
+            "removed_rows": (run_dir / "removed_rows.csv", f"{stem}_removed_rows.csv", "csv"),
+            "report": (run_dir / "report.md", f"{stem}_report.md", "md"),
+        }
+        if export_type not in artifact_map:
+            raise ValueError(f"Unknown export type: {export_type}")
+
+        src_file, default_name, ext = artifact_map[export_type]
+        if not src_file.exists():
+            return {
+                "status": "error",
+                "message": "Archived file is not available for this older run (re-clean to archive outputs).",
+            }
+
+        if not target_path:
+            target_path = self.save_file_dialog(default_name=default_name, file_type=ext)
+            if not target_path:
+                return {"status": "cancelled"}
+
+        dest = Path(target_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_file, dest)
+        return {
+            "status": "success",
+            "saved_path": str(dest.resolve()),
+            "file_size_kb": round(dest.stat().st_size / 1024, 2),
+        }
+
     # ------------------------------------------------------------------
-    # 8. History Persistence
+    # 8. History Persistence & Run Archiving
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _read_history_records() -> list[dict]:
+        if HISTORY_FILE.exists():
+            try:
+                data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+                return data if isinstance(data, list) else []
+            except Exception:
+                return []
+        return []
+
+    def _archive_run_artifacts(
+        self,
+        run_id: str,
+        cleaned_df: pd.DataFrame,
+        removed_rows: pd.DataFrame | None,
+        report_markdown: str | None,
+        results_payload: dict,
+    ) -> dict:
+        """Persists cleaned CSV, removed rows, report, and summary JSON per run."""
+        run_dir = RUNS_DIR / run_id
+        info = {
+            "has_cleaned_file": False,
+            "has_removed_rows": False,
+            "has_report": False,
+            "has_results": False,
+            "report_size_kb": 0.0,
+        }
+        try:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            cleaned_path = run_dir / "cleaned.csv"
+            save_data(cleaned_df, str(cleaned_path))
+            info["has_cleaned_file"] = cleaned_path.exists()
+
+            if removed_rows is not None and not removed_rows.empty:
+                removed_path = run_dir / "removed_rows.csv"
+                save_data(removed_rows, str(removed_path))
+                info["has_removed_rows"] = removed_path.exists()
+
+            report_path = run_dir / "report.md"
+            report_text = report_markdown or "# AutoClean Report\nNo data."
+            report_path.write_text(report_text, encoding="utf-8")
+            info["has_report"] = report_path.exists()
+            info["report_size_kb"] = round(max(report_path.stat().st_size / 1024, 0.1), 1)
+
+            results_path = run_dir / "results.json"
+            results_path.write_text(json.dumps(results_payload), encoding="utf-8")
+            info["has_results"] = results_path.exists()
+        except Exception as e:
+            log.warning("Failed to archive run artifacts for %s: %s", run_id, e)
+        return info
 
     def _append_to_history(
         self,
+        run_id: str,
         file_name: str,
         original_rows: int,
         cleaned_rows: int,
         issues_resolved: int,
         removed_rows_count: int,
         report_markdown: str | None,
+        archive_info: dict | None = None,
     ) -> None:
-        history = []
-        if HISTORY_FILE.exists():
-            try:
-                history = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                history = []
+        history = self._read_history_records()
+        archive = archive_info or {}
+        now = datetime.datetime.now()
 
         record = {
-            "id": len(history) + 1,
+            "id": run_id,
+            "run_id": run_id,
             "name": file_name,
             "type": file_name.split(".")[-1].upper() if "." in file_name else "CSV",
             "original_rows": original_rows,
@@ -927,7 +1042,13 @@ class AutoCleanAPI:
             "issues": issues_resolved,
             "removed_rows": removed_rows_count,
             "status": "Completed",
-            "date": datetime.datetime.now().strftime("%b %d, %Y %H:%M"),
+            "date": now.strftime("%b %d, %Y %H:%M"),
+            "timestamp": now.isoformat(timespec="seconds"),
+            "has_cleaned_file": bool(archive.get("has_cleaned_file")),
+            "has_removed_rows": bool(archive.get("has_removed_rows")),
+            "has_report": bool(archive.get("has_report")),
+            "has_results": bool(archive.get("has_results")),
+            "report_size_kb": archive.get("report_size_kb", 0.0),
             "report_summary": (report_markdown or "")[:500],
         }
         history.insert(0, record)
@@ -937,18 +1058,61 @@ class AutoCleanAPI:
             log.warning("Failed to write history: %s", e)
 
     def get_cleaning_history(self) -> dict:
-        """Returns persisted cleaning history."""
-        if HISTORY_FILE.exists():
+        """Returns persisted cleaning history with live archive availability flags."""
+        try:
+            data = self._read_history_records()
+            enriched = []
+            for rec in data:
+                item = dict(rec)
+                rid = item.get("run_id")
+                if rid:
+                    run_dir = RUNS_DIR / str(rid)
+                    item["has_cleaned_file"] = (run_dir / "cleaned.csv").exists()
+                    item["has_removed_rows"] = (run_dir / "removed_rows.csv").exists()
+                    item["has_report"] = (run_dir / "report.md").exists()
+                    item["has_results"] = (run_dir / "results.json").exists()
+                    if item["has_report"] and not item.get("report_size_kb"):
+                        item["report_size_kb"] = round(
+                            max((run_dir / "report.md").stat().st_size / 1024, 0.1), 1
+                        )
+                else:
+                    item["has_cleaned_file"] = False
+                    item["has_removed_rows"] = False
+                    item["has_report"] = False
+                    item["has_results"] = False
+                enriched.append(item)
+            return {"status": "success", "records": enriched}
+        except Exception as e:
+            return {"status": "error", "message": str(e), "records": []}
+
+    def get_history_result(self, run_id: str) -> dict:
+        """Loads persisted cleaning results JSON for a historical run, or falls back to history metadata."""
+        if not run_id:
+            return {"status": "error", "message": "Missing run ID."}
+        results_path = RUNS_DIR / str(run_id) / "results.json"
+        if results_path.exists():
             try:
-                data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-                return {"status": "success", "records": data}
+                data = json.loads(results_path.read_text(encoding="utf-8"))
+                data["run_id"] = str(run_id)
+                return _sanitize_for_json(data)
             except Exception as e:
-                return {"status": "error", "message": str(e), "records": []}
-        return {"status": "success", "records": []}
+                return {"status": "error", "message": str(e)}
 
+        history = self._read_history_records()
+        rec = next((r for r in history if str(r.get("run_id") or r.get("id")) == str(run_id)), None)
+        if not rec:
+            return {"status": "error", "message": "History record not found."}
 
-# Deferred import for pywebview constants if installed
-try:
-    import webview  # noqa: F401
-except ImportError:
-    pass
+        return _sanitize_for_json({
+            "status": "success",
+            "file_name": rec.get("name", "dataset"),
+            "original_rows": rec.get("original_rows", 0),
+            "cleaned_rows": rec.get("cleaned_rows", 0),
+            "rows_removed": rec.get("removed_rows", 0),
+            "issues_resolved": rec.get("issues", 0),
+            "execution_log": [],
+            "before_rows": [],
+            "after_rows": [],
+            "columns": [],
+            "report_markdown": rec.get("report_summary") or "# AutoClean Report\nSummary only (older run).",
+        })

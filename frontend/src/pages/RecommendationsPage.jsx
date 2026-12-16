@@ -3,7 +3,6 @@ import { useNavigate, Link } from 'react-router-dom'
 import {
   Sparkles,
   Check,
-  X,
   Wand2,
   Trash2,
   RefreshCw,
@@ -11,8 +10,6 @@ import {
   AlertTriangle,
   Hash,
   Filter,
-  Eye,
-  CheckCircle2,
   Loader,
   Play,
   Upload,
@@ -133,29 +130,32 @@ function RecommendationsPage() {
               Fallback Active
             </span>
           )}
-          <button
-            className="btn btn-primary"
-            onClick={handleExecute}
-            disabled={approvedCount === 0 || isCleaning}
-            style={{ marginLeft: 'auto' }}
-          >
-            {isCleaning ? (
-              <>
-                <Loader size={14} strokeWidth={2} className={styles.spin} />
-                Executing Pipeline...
-              </>
-            ) : (
-              <>
-                <Play size={14} strokeWidth={1.75} />
-                Execute {approvedCount} Approved Actions
-              </>
-            )}
-          </button>
         </div>
         <p className={styles.subtitle}>
-          Intelligent, contextual cleaning actions evaluated for <strong>{fileInfo.name}</strong>. Approve or skip individual actions before applying.
+          Intelligent, contextual cleaning actions evaluated for <strong>{fileInfo.name}</strong>. Approve individual actions below before executing.
         </p>
       </header>
+
+      {/* Execute Action Bar (below page head) */}
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <button
+          className="btn btn-primary"
+          onClick={handleExecute}
+          disabled={approvedCount === 0 || isCleaning}
+        >
+          {isCleaning ? (
+            <>
+              <Loader size={14} strokeWidth={2} className={styles.spin} />
+              Executing Pipeline...
+            </>
+          ) : (
+            <>
+              <Play size={14} strokeWidth={1.75} />
+              Execute {approvedCount} Approved Action{approvedCount === 1 ? '' : 's'}
+            </>
+          )}
+        </button>
+      </div>
 
       {/* Errors */}
       {(recError || cleanError) && (
@@ -220,7 +220,7 @@ function RecommendationsPage() {
         ) : (
           filteredRecs.map((rec) => {
             const IconComponent = getActionIcon(rec.action)
-            const isApproved = rec.approved !== false
+            const isApproved = Boolean(rec.approved)
 
             const stripColor =
               rec.priority === 'high'
@@ -276,36 +276,15 @@ function RecommendationsPage() {
                 </div>
 
                 <div className={styles.recActions}>
-                  {isApproved ? (
-                    <>
-                      <span className="badge badge-green" style={{ padding: '6px 10px' }}>
-                        <Check size={12} strokeWidth={2} />
-                        Approved
-                      </span>
-                      <button
-                        className="btn btn-ghost"
-                        onClick={() => handleApplyToggle(rec.id, true)}
-                        title="Skip this action"
-                      >
-                        <X size={14} strokeWidth={1.75} />
-                        Skip
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span className="badge" style={{ background: 'var(--bg-elevated)', color: 'var(--text-muted)' }}>
-                        Skipped
-                      </span>
-                      <button
-                        className="btn btn-primary"
-                        onClick={() => handleApplyToggle(rec.id, false)}
-                        style={{ fontSize: 12, padding: '5px 12px' }}
-                      >
-                        <Check size={13} strokeWidth={2} />
-                        Approve
-                      </button>
-                    </>
-                  )}
+                  <button
+                    className={isApproved ? 'btn btn-secondary' : 'btn btn-primary'}
+                    onClick={() => handleApplyToggle(rec.id, isApproved)}
+                    style={{ fontSize: 12, padding: '6px 14px' }}
+                    title={isApproved ? 'Click to unapprove' : 'Approve this action'}
+                  >
+                    <Check size={13} strokeWidth={2} />
+                    {isApproved ? 'Approved' : 'Approve'}
+                  </button>
                 </div>
               </div>
             )

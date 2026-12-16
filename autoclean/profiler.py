@@ -1,7 +1,6 @@
 """Generates a compact, LLM-friendly statistical profile of a DataFrame."""
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 
 from config import MAX_SAMPLE_VALUES

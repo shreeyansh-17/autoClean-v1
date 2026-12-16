@@ -5,8 +5,6 @@ import {
   Table2,
   AlertCircle,
   Copy,
-  BarChart2,
-  AlertTriangle,
   FileSpreadsheet,
   Upload,
   Loader,

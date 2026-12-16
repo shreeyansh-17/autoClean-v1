@@ -26,10 +26,12 @@ function ResultsPage() {
     setIsExporting(true)
     setExportMessage(null)
     try {
-      const res = await exportFile(type)
+      const res = await exportFile(type, null, cleaningResults?.run_id || null)
       if (res && res.status === 'success') {
         setExportMessage(`Successfully exported to: ${res.saved_path}`)
         setTimeout(() => setExportMessage(null), 5000)
+      } else if (res && res.status === 'error') {
+        setExportMessage(`Export error: ${res.message}`)
       } else if (res && res.status === 'cancelled') {
         // user dismissed dialog
       }

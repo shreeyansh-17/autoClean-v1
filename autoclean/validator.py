@@ -130,10 +130,6 @@ class CleaningAction(BaseModel):
         return v
 
 
-class CleaningPlan(BaseModel):
-    actions: list[CleaningAction]
-
-
 class ValidationResult(BaseModel):
     valid_actions: list[CleaningAction]
     rejected: list[dict]  # {"raw": ..., "error": ...}

@@ -8,12 +8,9 @@ import {
   Info,
   Eye,
   EyeOff,
-  Copy,
-  Check,
   Save,
   CheckCircle2,
   AlertCircle,
-  Folder,
   Sun,
   Moon,
 } from 'lucide-react'
@@ -23,13 +20,12 @@ import { useTheme } from '../context/ThemeContext'
 import styles from './SettingsPage.module.css'
 
 function SettingsPage() {
-  const { theme, toggleTheme, isDark } = useTheme()
+  const { toggleTheme, isDark } = useTheme()
   const [activeTab, setActiveTab] = useState('general')
   const [showApiKey, setShowApiKey] = useState(false)
   const [apiKey, setApiKey] = useState('')
   const [maskedKey, setMaskedKey] = useState('')
   const [hasExistingKey, setHasExistingKey] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [selectedAccent, setSelectedAccent] = useState('purple')
 
   // General state
@@ -109,14 +105,6 @@ function SettingsPage() {
     } finally {
       setSaving(false)
       setTimeout(() => setSaveMessage(null), 5000)
-    }
-  }
-
-  const handleCopy = () => {
-    if (apiKey) {
-      navigator.clipboard?.writeText(apiKey)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
     }
   }
 
@@ -350,10 +338,14 @@ function SettingsPage() {
                 <div className={styles.settingRow}>
                   <div style={{ flex: 1 }}>
                     <div className={styles.labelWithVal}>
-                      <span className={styles.settingLabel}>Temperature</span>
-                      <span className="badge badge-purple">{temperature}</span>
+                      <span className={styles.settingLabel}>Sampling Temperature</span>
+                      <span className="badge badge-purple">
+                        {temperature} ({temperature <= 0.2 ? 'Deterministic' : temperature <= 0.6 ? 'Balanced' : 'Creative'})
+                      </span>
                     </div>
-                    <div className={styles.settingDesc}>Lower values produce deterministic, conservative fixes.</div>
+                    <div className={styles.settingDesc}>
+                      Controls output randomness (0.0 = deterministic, 1.0 = creative).
+                    </div>
                     <input
                       type="range"
                       min="0"
@@ -369,10 +361,12 @@ function SettingsPage() {
                 <div className={styles.settingRow}>
                   <div style={{ flex: 1 }}>
                     <div className={styles.labelWithVal}>
-                      <span className={styles.settingLabel}>Confidence Acceptance Threshold</span>
+                      <span className={styles.settingLabel}>Confidence Threshold</span>
                       <span className="badge badge-green">{Math.round(confidence * 100)}%</span>
                     </div>
-                    <div className={styles.settingDesc}>Only auto-execute fixes exceeding this confidence level.</div>
+                    <div className={styles.settingDesc}>
+                      Minimum model confidence required to auto-approve proposed cleaning actions.
+                    </div>
                     <input
                       type="range"
                       min="0.5"

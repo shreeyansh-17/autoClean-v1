@@ -1,38 +1,102 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   FileText,
   Download,
   Eye,
-  Plus,
   Clock,
   FileSpreadsheet,
-  CheckCircle2,
-  Filter,
 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
 import styles from './ReportsPage.module.css'
 
-function ReportsPage() {
-  const { historyRecords = [], cleaningResults, exportFile } = useDataset()
-  const [activeFilter, setActiveFilter] = useState('all')
+function parseRecordDate(item) {
+  if (item.timestamp) {
+    const parsed = new Date(item.timestamp)
+    if (!Number.isNaN(parsed.getTime())) return parsed
+  }
+  if (item.date) {
+    const parsed = new Date(item.date)
+    if (!Number.isNaN(parsed.getTime())) return parsed
+  }
+  return null
+}
 
-  const handleDownloadReport = async () => {
+function ReportsPage() {
+  const navigate = useNavigate()
+  const { historyRecords = [], cleaningResults, exportFile, loadHistoryResults } = useDataset()
+  const [activeFilter, setActiveFilter] = useState('all')
+  const [notice, setNotice] = useState(null)
+
+  const handleDownloadCurrentReport = async () => {
+    setNotice(null)
     try {
-      await exportFile('report')
+      const res = await exportFile('report', null, cleaningResults?.run_id || null)
+      if (res?.status === 'success') {
+        setNotice({ type: 'success', text: `Report saved to: ${res.saved_path}` })
+        setTimeout(() => setNotice(null), 5000)
+      } else if (res?.status === 'error') {
+        setNotice({ type: 'error', text: res.message || 'Export failed.' })
+      }
     } catch (err) {
-      console.error('Download report error:', err)
+      setNotice({ type: 'error', text: err.message })
     }
   }
 
-  // Derive reports from history
-  const reports = historyRecords.map((item, idx) => ({
-    id: item.id || idx + 1,
+  const handleDownloadArchived = async (report, exportType) => {
+    setNotice(null)
+    try {
+      const res = await exportFile(exportType, null, report.runId)
+      if (res?.status === 'success') {
+        setNotice({ type: 'success', text: `Saved to: ${res.saved_path}` })
+        setTimeout(() => setNotice(null), 5000)
+      } else if (res?.status === 'error') {
+        setNotice({ type: 'error', text: res.message || 'Archived artifact not available for this older run.' })
+      }
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  const handleViewDetails = async (report) => {
+    setNotice(null)
+    const targetId = report.runId || report.key
+    if (targetId) {
+      const res = await loadHistoryResults(targetId)
+      if (res?.status === 'success') {
+        navigate('/results')
+        return
+      }
+    }
+    setNotice({
+      type: 'error',
+      text: 'Could not load details for this run.',
+    })
+  }
+
+  const now = new Date()
+  const filteredHistory = historyRecords.filter((item) => {
+    if (activeFilter === 'all') return true
+    const dt = parseRecordDate(item)
+    if (!dt) return false
+    const diffDays = (now - dt) / (1000 * 60 * 60 * 24)
+    if (activeFilter === 'this-week') return diffDays <= 7
+    if (activeFilter === 'this-month') return diffDays <= 30
+    return true
+  })
+
+  // Derive reports from filtered history
+  const reports = filteredHistory.map((item, idx) => ({
+    key: item.run_id || `${item.id}-${idx}`,
+    runId: item.run_id || null,
     title: `Cleaning Audit: ${item.name}`,
     dataset: item.name,
     date: item.date || 'Recently generated',
-    size: `${Math.max(12, Math.round((item.cleaned_rows || 100) / 100))} KB`,
+    size: item.report_size_kb ? `${item.report_size_kb} KB` : (item.has_report ? 'Archived' : 'Legacy'),
     status: item.status || 'Verified',
+    hasReport: Boolean(item.has_report),
+    hasCleanedFile: Boolean(item.has_cleaned_file),
+    hasResults: Boolean(item.has_results),
   }))
 
   return (
@@ -46,12 +110,26 @@ function ReportsPage() {
         </div>
 
         {cleaningResults && (
-          <button className="btn btn-primary" onClick={handleDownloadReport}>
+          <button className="btn btn-primary" onClick={handleDownloadCurrentReport}>
             <Download size={15} strokeWidth={1.75} />
             Export Current Report
           </button>
         )}
       </header>
+
+      {notice && (
+        <div
+          className="card"
+          style={{
+            padding: '10px 14px',
+            fontSize: 13,
+            color: notice.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+            borderColor: notice.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+          }}
+        >
+          {notice.text}
+        </div>
+      )}
 
       {/* Filter Row */}
       <div className={styles.filterRow}>
@@ -76,14 +154,14 @@ function ReportsPage() {
       <div className={styles.reportsGrid}>
         {reports.length === 0 ? (
           <div className="card" style={{ gridColumn: '1 / -1', padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>
-            No cleaning reports generated yet.{' '}
+            No cleaning reports found for this filter.{' '}
             <Link to="/upload" style={{ color: 'var(--accent-purple)' }}>
               Execute a cleaning run to produce an audit report.
             </Link>
           </div>
         ) : (
           reports.map((r) => (
-            <div key={r.id} className={['card', styles.reportCard].join(' ')}>
+            <div key={r.key} className={['card', styles.reportCard].join(' ')}>
               <div className={styles.cardTop}>
                 <div className={styles.iconWrap}>
                   <FileText size={20} strokeWidth={1.75} color="var(--accent-purple)" />
@@ -108,20 +186,37 @@ function ReportsPage() {
               <hr className="divider" />
 
               <div className={styles.cardFooter}>
-                <Link to="/results">
-                  <button className="btn btn-ghost" style={{ padding: '6px 10px', fontSize: 12 }}>
-                    <Eye size={14} strokeWidth={1.75} />
-                    View Details
-                  </button>
-                </Link>
                 <button
-                  className="btn btn-secondary"
-                  style={{ padding: '6px 12px', fontSize: 12 }}
-                  onClick={handleDownloadReport}
+                  className="btn btn-ghost"
+                  style={{ padding: '6px 10px', fontSize: 12 }}
+                  onClick={() => handleViewDetails(r)}
+                  title="View run details"
                 >
-                  <Download size={14} strokeWidth={1.75} />
-                  Download
+                  <Eye size={14} strokeWidth={1.75} />
+                  Details
                 </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    className="btn btn-secondary"
+                    style={{ padding: '6px 10px', fontSize: 12 }}
+                    onClick={() => handleDownloadArchived(r, 'cleaned')}
+                    disabled={!r.hasCleanedFile}
+                    title={r.hasCleanedFile ? 'Download cleaned dataset CSV' : 'Cleaned file not archived for this older run'}
+                  >
+                    <Download size={14} strokeWidth={1.75} />
+                    CSV
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    style={{ padding: '6px 10px', fontSize: 12 }}
+                    onClick={() => handleDownloadArchived(r, 'report')}
+                    disabled={!r.hasReport}
+                    title={r.hasReport ? 'Download this Markdown report' : 'Report not archived for this older run'}
+                  >
+                    <Download size={14} strokeWidth={1.75} />
+                    Report
+                  </button>
+                </div>
               </div>
             </div>
           ))

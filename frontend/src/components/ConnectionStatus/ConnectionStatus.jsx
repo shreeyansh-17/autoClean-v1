@@ -11,7 +11,7 @@
  *   • error     — bridge probe failed
  */
 
-import { Cpu, Wifi, WifiOff, Loader } from 'lucide-react'
+import { Cpu, WifiOff, Loader } from 'lucide-react'
 import { usePyWebView } from '../../hooks/usePyWebView'
 import styles from './ConnectionStatus.module.css'
 

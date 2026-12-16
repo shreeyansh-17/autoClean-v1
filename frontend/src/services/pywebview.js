@@ -255,16 +255,71 @@ export function getCleaningResults() {
   return callPython('get_cleaning_results')
 }
 
-export function exportDataset(exportType = 'cleaned', targetPath = null) {
+export function exportDataset(exportType = 'cleaned', targetPath = null, runId = null) {
   if (!isPyWebView()) {
     return browserStub('export_dataset', { status: 'success', saved_path: 'dataset_cleaned.csv' })
   }
-  return callPython('export_dataset', exportType, targetPath)
+  return callPython('export_dataset', exportType, targetPath, runId)
 }
 
 export function getCleaningHistory() {
   if (!isPyWebView()) {
-    return browserStub('get_cleaning_history', { status: 'success', records: [] })
+    return browserStub('get_cleaning_history', {
+      status: 'success',
+      records: [
+        {
+          id: 'demo_run_1',
+          run_id: 'demo_run_1',
+          name: 'laptopData.csv',
+          type: 'CSV',
+          original_rows: 1303,
+          cleaned_rows: 1244,
+          issues: 10,
+          removed_rows: 59,
+          status: 'Completed',
+          date: 'Dec 03, 2026 18:10',
+          report_size_kb: 4.2,
+          has_cleaned_file: true,
+          has_report: true,
+          has_results: true,
+        },
+        {
+          id: 'demo_run_2',
+          run_id: 'demo_run_2',
+          name: 'student_Unclean_Dataset.csv',
+          type: 'CSV',
+          original_rows: 95,
+          cleaned_rows: 88,
+          issues: 9,
+          removed_rows: 7,
+          status: 'Completed',
+          date: 'Dec 02, 2026 14:25',
+          report_size_kb: 3.1,
+          has_cleaned_file: true,
+          has_report: true,
+          has_results: true,
+        },
+      ],
+    })
   }
   return callPython('get_cleaning_history')
+}
+
+export function getHistoryResult(runId) {
+  if (!isPyWebView()) {
+    return browserStub('get_history_result', {
+      status: 'success',
+      run_id: runId,
+      file_name: runId === 'demo_run_2' ? 'student_Unclean_Dataset.csv' : 'laptopData.csv',
+      original_rows: runId === 'demo_run_2' ? 95 : 1303,
+      cleaned_rows: runId === 'demo_run_2' ? 88 : 1244,
+      rows_removed: runId === 'demo_run_2' ? 7 : 59,
+      issues_resolved: runId === 'demo_run_2' ? 9 : 10,
+      execution_log: [],
+      before_rows: [],
+      after_rows: [],
+      columns: [],
+    })
+  }
+  return callPython('get_history_result', runId)
 }

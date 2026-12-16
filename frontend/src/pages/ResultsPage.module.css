@@ -287,11 +287,6 @@
   font-weight: 600;
 }
 
-.rowDuplicate {
-  opacity: 0.6;
-  text-decoration: line-through;
-}
-
 .logList {
   display: flex;
   flex-direction: column;
@@ -311,20 +306,9 @@
   border-bottom: none;
 }
 
-.logTime {
-  font-family: monospace;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
 .logDesc {
   flex: 1;
   color: var(--text-secondary);
-}
-
-.logRows {
-  font-size: 11px;
-  color: var(--text-muted);
 }
 
 .downloadGrid {

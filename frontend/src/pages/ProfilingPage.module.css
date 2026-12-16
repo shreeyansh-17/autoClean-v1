@@ -66,13 +66,6 @@
   color: var(--text-muted);
 }
 
-.kpiValue {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin-top: 6px;
-}
-
 .kpiDesc {
   font-size: 11px;
   color: var(--text-muted);

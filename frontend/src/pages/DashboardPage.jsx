@@ -1,22 +1,54 @@
-import { Link } from 'react-router-dom'
+import { useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   Database,
   Table,
   AlertTriangle,
   Target,
   TrendingUp,
-  TrendingDown,
   FileSpreadsheet,
   Upload,
   Sparkles,
   Download,
-  Play,
 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
 import styles from './DashboardPage.module.css'
 
 function DashboardPage() {
-  const { historyRecords = [], fileInfo } = useDataset()
+  const navigate = useNavigate()
+  const { historyRecords = [], fileInfo, exportFile, loadHistoryResults } = useDataset()
+  const [actionNotice, setActionNotice] = useState(null)
+
+  const handleDownloadCleaned = async (record) => {
+    setActionNotice(null)
+    try {
+      const res = await exportFile('cleaned', null, record.run_id || record.id)
+      if (res?.status === 'success') {
+        setActionNotice({ type: 'success', text: `Saved cleaned file to ${res.saved_path}` })
+        setTimeout(() => setActionNotice(null), 5000)
+      } else if (res?.status === 'error') {
+        setActionNotice({ type: 'error', text: res.message || 'Could not export file.' })
+      }
+    } catch (err) {
+      setActionNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  const handleViewResults = async (record) => {
+    setActionNotice(null)
+    const targetId = record.run_id || record.id
+    if (targetId) {
+      const res = await loadHistoryResults(targetId)
+      if (res?.status === 'success') {
+        navigate('/results')
+        return
+      }
+    }
+    setActionNotice({
+      type: 'error',
+      text: 'Could not load results for this run.',
+    })
+  }
 
   // Dynamic calculations from real persistent history
   const totalDatasets = historyRecords.length
@@ -88,6 +120,20 @@ function DashboardPage() {
       {/* Recent Activity */}
       <div>
         <p className="section-title">Recent Activity</p>
+        {actionNotice && (
+          <div
+            className="card"
+            style={{
+              marginBottom: 12,
+              padding: '10px 14px',
+              fontSize: 13,
+              color: actionNotice.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+              borderColor: actionNotice.type === 'success' ? 'var(--accent-green)' : 'var(--accent-red)',
+            }}
+          >
+            {actionNotice.text}
+          </div>
+        )}
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
           {recentFiles.length === 0 ? (
             <div style={{ padding: 32, textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -126,14 +172,26 @@ function DashboardPage() {
                     </td>
                     <td>{file.date}</td>
                     <td>
-                      <Link to="/results">
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         <button
                           className="btn btn-ghost"
                           style={{ fontSize: '12px', padding: '4px 10px' }}
+                          onClick={() => handleDownloadCleaned(file)}
+                          disabled={!file.has_cleaned_file}
+                          title={file.has_cleaned_file ? 'Download cleaned file' : 'Cleaned file not archived for this older run'}
+                        >
+                          <Download size={13} />
+                          Download
+                        </button>
+                        <button
+                          className="btn btn-ghost"
+                          style={{ fontSize: '12px', padding: '4px 10px' }}
+                          onClick={() => handleViewResults(file)}
+                          title="View run results"
                         >
                           View Results
                         </button>
-                      </Link>
+                      </div>
                     </td>
                   </tr>
                 ))}

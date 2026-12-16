@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { HashRouter, Routes, Route } from 'react-router-dom'
 import DashboardLayout from './layouts/DashboardLayout'
 import DashboardPage from './pages/DashboardPage'
 import UploadPage from './pages/UploadPage'
@@ -16,7 +16,7 @@ import './styles/App.css'
 function App() {
   return (
     <ThemeProvider>
-      <BrowserRouter>
+      <HashRouter>
         <DatasetProvider>
           <Routes>
             <Route path="/" element={<DashboardLayout />}>
@@ -32,7 +32,7 @@ function App() {
             </Route>
           </Routes>
         </DatasetProvider>
-      </BrowserRouter>
+      </HashRouter>
     </ThemeProvider>
   )
 }

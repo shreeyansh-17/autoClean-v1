@@ -109,9 +109,10 @@ function PyWebViewTest() {
         <div className={styles.resultBlock}>
           <div className={styles.resultLabel}>
             <CheckCircle2 size={13} strokeWidth={2} color="var(--accent-green)" />
-            Ping response
+            <span>
+              Backend connection healthy — {pingResult.app || 'AutoClean Desktop'} v{pingResult.version || '0.1.0'} responded ({pingResult.message || 'ok'})
+            </span>
           </div>
-          <pre className={styles.pre}>{JSON.stringify(pingResult, null, 2)}</pre>
         </div>
       )}
 
@@ -119,9 +120,10 @@ function PyWebViewTest() {
         <div className={styles.resultBlock}>
           <div className={styles.resultLabel}>
             <CheckCircle2 size={13} strokeWidth={2} color="var(--accent-green)" />
-            Echo response
+            <span>
+              Round-trip communication verified{echoResult.echoed_at ? ` at ${echoResult.echoed_at}` : ''}
+            </span>
           </div>
-          <pre className={styles.pre}>{JSON.stringify(echoResult, null, 2)}</pre>
         </div>
       )}
     </div>
