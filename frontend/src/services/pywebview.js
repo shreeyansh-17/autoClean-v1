@@ -174,20 +174,20 @@ export function loadDatasetUpload(fileName, contentB64) {
   return callPython('load_dataset_upload', fileName, contentB64)
 }
 
-export function getDatasetPreview(offset = 0, limit = 50, which = 'original') {
+export function getDatasetPreview(offset = 0, limit = 50, which = 'original', runId = null) {
   if (!isPyWebView()) {
     return browserStub('get_dataset_preview', {
       columns: ['Company', 'Product', 'TypeName', 'Inches', 'Ram', 'Weight', 'Price'],
       rows: [
-        { _row_id: '0', Company: 'Apple', Product: 'MacBook Pro', TypeName: 'Ultrabook', Inches: '13.3', Ram: '8GB', Weight: '1.37kg', Price: '1339.69' },
-        { _row_id: '1', Company: 'Apple', Product: 'Macbook Air', TypeName: 'Ultrabook', Inches: '13.3', Ram: '8GB', Weight: '1.34kg', Price: '898.94' },
+        { _row_id: String(offset), Company: 'Apple', Product: 'MacBook Pro', TypeName: 'Ultrabook', Inches: '13.3', Ram: '8GB', Weight: '1.37kg', Price: '1339.69' },
+        { _row_id: String(offset + 1), Company: 'Apple', Product: 'Macbook Air', TypeName: 'Ultrabook', Inches: '13.3', Ram: '8GB', Weight: '1.34kg', Price: '898.94' },
       ],
       total_rows: 1303,
       offset,
       limit,
     })
   }
-  return callPython('get_dataset_preview', offset, limit, which)
+  return callPython('get_dataset_preview', offset, limit, which, runId)
 }
 
 export function profileDataset() {
@@ -272,11 +272,12 @@ export function getCleaningResults() {
   return callPython('get_cleaning_results')
 }
 
-export function exportDataset(exportType = 'cleaned', targetPath = null, runId = null) {
+export function exportDataset(exportType = 'cleaned', targetPath = null, runId = null, fileFormat = 'csv') {
   if (!isPyWebView()) {
-    return browserStub('export_dataset', { status: 'success', saved_path: 'dataset_cleaned.csv' })
+    const ext = exportType === 'report' ? 'md' : (fileFormat || 'csv')
+    return browserStub('export_dataset', { status: 'success', saved_path: `dataset_${exportType}.${ext}` })
   }
-  return callPython('export_dataset', exportType, targetPath, runId)
+  return callPython('export_dataset', exportType, targetPath, runId, fileFormat)
 }
 
 export function getCleaningHistory() {
@@ -353,4 +354,18 @@ export function getHistoryResult(runId) {
     })
   }
   return callPython('get_history_result', runId)
+}
+
+export function deleteHistoryRun(runId) {
+  if (!isPyWebView()) {
+    return browserStub('delete_history_run', { status: 'success', deleted_run_id: runId })
+  }
+  return callPython('delete_history_run', runId)
+}
+
+export function clearCleaningHistory() {
+  if (!isPyWebView()) {
+    return browserStub('clear_cleaning_history', { status: 'success', cleared: true })
+  }
+  return callPython('clear_cleaning_history')
 }

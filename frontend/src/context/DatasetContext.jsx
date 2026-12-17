@@ -235,15 +235,38 @@ export function DatasetProvider({ children }) {
     }
   }, [refreshHistory])
 
+  // Fetch paginated dataset preview (original or cleaned)
+  const fetchDatasetPreview = useCallback(async (offset = 0, limit = 25, which = 'original', runId = null) => {
+    return api.getDatasetPreview(offset, limit, which, runId)
+  }, [])
+
   // Export dataset (active session or specific archived runId)
-  const exportFile = useCallback(async (exportType, targetPath = null, runId = null) => {
+  const exportFile = useCallback(async (exportType, targetPath = null, runId = null, fileFormat = 'csv') => {
     try {
-      const res = await api.exportDataset(exportType, targetPath, runId)
+      const res = await api.exportDataset(exportType, targetPath, runId, fileFormat)
       return res
     } catch (err) {
       console.error('Export error:', err)
       throw err
     }
+  }, [])
+
+  // Delete a single historical run and its archived artifacts
+  const deleteHistoryItem = useCallback(async (runId) => {
+    const res = await api.deleteHistoryRun(runId)
+    if (res && res.status === 'success') {
+      setHistoryRecords((prev) => prev.filter((r) => String(r.run_id || r.id) !== String(runId)))
+    }
+    return res
+  }, [])
+
+  // Clear all historical runs and archived artifacts
+  const clearAllHistory = useCallback(async () => {
+    const res = await api.clearCleaningHistory()
+    if (res && res.status === 'success') {
+      setHistoryRecords([])
+    }
+    return res
   }, [])
 
   // Load persisted results for a historical run into cleaningResults view
@@ -286,10 +309,13 @@ export function DatasetProvider({ children }) {
         isCleaning,
         cleanError,
         runCleaning,
+        fetchDatasetPreview,
         exportFile,
         loadHistoryResults,
         historyRecords,
         refreshHistory,
+        deleteHistoryItem,
+        clearAllHistory,
       }}
     >
       {children}

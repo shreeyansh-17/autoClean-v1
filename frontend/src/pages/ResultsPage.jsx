@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import {
   CheckCircle2,
@@ -12,21 +12,59 @@ import {
   FileSpreadsheet,
   Upload,
   Check,
+  Table,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
 import styles from './ResultsPage.module.css'
 
 function ResultsPage() {
-  const { fileInfo, cleaningResults, exportFile } = useDataset()
+  const { fileInfo, cleaningResults, exportFile, fetchDatasetPreview } = useDataset()
   const [activeTab, setActiveTab] = useState('summary')
+  const [exportFormat, setExportFormat] = useState('csv')
   const [exportMessage, setExportMessage] = useState(null)
   const [isExporting, setIsExporting] = useState(false)
+  const [previewWhich, setPreviewWhich] = useState('cleaned')
+  const [previewOffset, setPreviewOffset] = useState(0)
+  const [previewLimit, setPreviewLimit] = useState(25)
+  const [previewData, setPreviewData] = useState({ columns: [], rows: [], total_rows: 0 })
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false)
 
-  const handleExport = async (type) => {
+  useEffect(() => {
+    if (activeTab !== 'preview' || !cleaningResults || cleaningResults.status !== 'success') {
+      return
+    }
+    let cancelled = false
+    setIsLoadingPreview(true)
+    fetchDatasetPreview(previewOffset, previewLimit, previewWhich, cleaningResults?.run_id || null)
+      .then((res) => {
+        if (!cancelled && res) {
+          setPreviewData({
+            columns: res.columns || [],
+            rows: res.rows || [],
+            total_rows: res.total_rows || 0,
+          })
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setExportMessage(`Preview error: ${err.message}`)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPreview(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab, previewWhich, previewOffset, previewLimit, cleaningResults, fetchDatasetPreview])
+
+  const handleExport = async (type, fmt = exportFormat) => {
     setIsExporting(true)
     setExportMessage(null)
     try {
-      const res = await exportFile(type, null, cleaningResults?.run_id || null)
+      const res = await exportFile(type, null, cleaningResults?.run_id || null, fmt)
       if (res && res.status === 'success') {
         setExportMessage(`Successfully exported to: ${res.saved_path}`)
         setTimeout(() => setExportMessage(null), 5000)
@@ -110,17 +148,36 @@ function ResultsPage() {
         </div>
 
         <div className={styles.downloadGroup}>
+          <select
+            value={exportFormat}
+            onChange={(e) => setExportFormat(e.target.value)}
+            disabled={isExporting}
+            style={{
+              padding: '7px 10px',
+              borderRadius: 8,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-elevated)',
+              color: 'var(--text-primary)',
+              fontSize: 13,
+              fontWeight: 500,
+            }}
+            title="Select cleaned dataset export format"
+          >
+            <option value="csv">.csv</option>
+            <option value="xlsx">.xlsx</option>
+            <option value="json">.json</option>
+          </select>
           <button
             className="btn btn-primary"
-            onClick={() => handleExport('cleaned')}
+            onClick={() => handleExport('cleaned', exportFormat)}
             disabled={isExporting}
           >
             <Download size={14} strokeWidth={1.75} />
-            Export Cleaned CSV
+            Export Cleaned ({exportFormat.toUpperCase()})
           </button>
           <button
             className="btn btn-secondary"
-            onClick={() => handleExport('report')}
+            onClick={() => handleExport('report', 'md')}
             disabled={isExporting}
           >
             <FileText size={14} strokeWidth={1.75} />
@@ -241,6 +298,7 @@ function ResultsPage() {
         {[
           { key: 'summary',     label: 'Summary' },
           { key: 'beforeafter', label: 'Before / After Comparison' },
+          { key: 'preview',     label: 'Data Preview' },
           { key: 'changelog',   label: 'Change Log' },
           { key: 'report',      label: 'Audit Report' },
           { key: 'downloads',   label: 'Download Center' },
@@ -510,6 +568,123 @@ function ResultsPage() {
         </div>
       )}
 
+      {/* Tab: Paginated Data Preview */}
+      {activeTab === 'preview' && (
+        <div className={['card', styles.compareCard].join(' ')} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Table size={15} strokeWidth={1.75} color="var(--accent-purple)" />
+              <span style={{ fontWeight: 600, fontSize: 14 }}>
+                {previewWhich === 'cleaned' ? 'Cleaned Dataset' : 'Original Dataset'}
+              </span>
+              <span className="badge badge-purple">
+                {previewData.total_rows > 0
+                  ? `Rows ${previewOffset + 1}–${previewOffset + previewData.rows.length} of ${previewData.total_rows.toLocaleString()}`
+                  : '0 rows'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={previewWhich === 'cleaned' ? 'btn btn-primary' : 'btn btn-secondary'}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => {
+                  setPreviewWhich('cleaned')
+                  setPreviewOffset(0)
+                }}
+              >
+                Cleaned
+              </button>
+              <button
+                type="button"
+                className={previewWhich === 'original' ? 'btn btn-primary' : 'btn btn-secondary'}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => {
+                  setPreviewWhich('original')
+                  setPreviewOffset(0)
+                }}
+                disabled={!fileInfo}
+                title={!fileInfo ? 'Original preview is available during the active upload session' : 'View original rows'}
+              >
+                Original
+              </button>
+              <select
+                value={previewLimit}
+                onChange={(e) => {
+                  setPreviewLimit(Number(e.target.value))
+                  setPreviewOffset(0)
+                }}
+                style={{
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                  fontSize: 12,
+                }}
+              >
+                <option value={10}>10 rows</option>
+                <option value={25}>25 rows</option>
+                <option value={50}>50 rows</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '4px 8px' }}
+                disabled={isLoadingPreview || previewOffset <= 0}
+                onClick={() => setPreviewOffset((o) => Math.max(0, o - previewLimit))}
+              >
+                <ChevronLeft size={14} strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '4px 8px' }}
+                disabled={isLoadingPreview || previewOffset + previewLimit >= previewData.total_rows}
+                onClick={() => setPreviewOffset((o) => o + previewLimit)}
+              >
+                <ChevronRight size={14} strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
+
+          {previewData.rows.length > 0 ? (
+            <div style={{ overflowX: 'auto', maxHeight: '55vh' }}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 54 }}>#</th>
+                    {previewData.columns.map((col) => (
+                      <th key={col}>{col}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {previewData.rows.map((row, idx) => (
+                    <tr key={row._row_id || idx}>
+                      <td style={{ color: 'var(--text-muted)' }}>{previewOffset + idx + 1}</td>
+                      {previewData.columns.map((col) => {
+                        const val = row[col]
+                        const isNull = val === null || val === undefined || val === ''
+                        return (
+                          <td key={col} className={isNull ? styles.cellDirty : ''}>
+                            {isNull ? 'null' : String(val)}
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+              {isLoadingPreview ? 'Loading preview rows...' : 'No preview rows available for this selection.'}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Tab 5: Download Center */}
       {activeTab === 'downloads' && (
         <div className={styles.downloadGrid}>
@@ -521,15 +696,20 @@ function ResultsPage() {
             <div className={styles.downloadMeta}>
               Export validated records ({cleaned_rows?.toLocaleString()} rows)
             </div>
-            <button
-              className="btn btn-primary"
-              style={{ width: '100%', marginTop: 'auto' }}
-              onClick={() => handleExport('cleaned')}
-              disabled={isExporting}
-            >
-              <Download size={14} strokeWidth={1.75} />
-              Save Cleaned Dataset
-            </button>
+            <div style={{ display: 'flex', gap: 6, marginTop: 'auto', width: '100%' }}>
+              {['csv', 'xlsx', 'json'].map((fmt) => (
+                <button
+                  key={fmt}
+                  className={fmt === 'csv' ? 'btn btn-primary' : 'btn btn-secondary'}
+                  style={{ flex: 1, justifyContent: 'center', padding: '8px 6px', fontSize: 12 }}
+                  onClick={() => handleExport('cleaned', fmt)}
+                  disabled={isExporting}
+                >
+                  <Download size={13} strokeWidth={1.75} />
+                  .{fmt}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className={['card', styles.downloadCard].join(' ')}>
@@ -540,15 +720,20 @@ function ResultsPage() {
             <div className={styles.downloadMeta}>
               Export dropped redundant/sparse rows ({rows_removed} rows)
             </div>
-            <button
-              className="btn btn-secondary"
-              style={{ width: '100%', marginTop: 'auto' }}
-              onClick={() => handleExport('removed_rows')}
-              disabled={isExporting || rows_removed === 0}
-            >
-              <Download size={14} strokeWidth={1.75} />
-              Save Dropped Rows
-            </button>
+            <div style={{ display: 'flex', gap: 6, marginTop: 'auto', width: '100%' }}>
+              {['csv', 'xlsx', 'json'].map((fmt) => (
+                <button
+                  key={fmt}
+                  className="btn btn-secondary"
+                  style={{ flex: 1, justifyContent: 'center', padding: '8px 6px', fontSize: 12 }}
+                  onClick={() => handleExport('removed_rows', fmt)}
+                  disabled={isExporting || rows_removed === 0}
+                >
+                  <Download size={13} strokeWidth={1.75} />
+                  .{fmt}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className={['card', styles.downloadCard].join(' ')}>

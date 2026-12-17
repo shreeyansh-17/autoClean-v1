@@ -43,10 +43,10 @@ function ReportsPage() {
     }
   }
 
-  const handleDownloadArchived = async (report, exportType) => {
+  const handleDownloadArchived = async (report, exportType, fileFormat = 'csv') => {
     setNotice(null)
     try {
-      const res = await exportFile(exportType, null, report.runId)
+      const res = await exportFile(exportType, null, report.runId, fileFormat)
       if (res?.status === 'success') {
         setNotice({ type: 'success', text: `Saved to: ${res.saved_path}` })
         setTimeout(() => setNotice(null), 5000)
@@ -195,21 +195,24 @@ function ReportsPage() {
                   <Eye size={14} strokeWidth={1.75} />
                   Details
                 </button>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {['csv', 'xlsx', 'json'].map((fmt) => (
+                    <button
+                      key={fmt}
+                      className="btn btn-secondary"
+                      style={{ padding: '6px 9px', fontSize: 12 }}
+                      onClick={() => handleDownloadArchived(r, 'cleaned', fmt)}
+                      disabled={!r.hasCleanedFile}
+                      title={r.hasCleanedFile ? `Download cleaned dataset (.${fmt})` : 'Cleaned file not archived for this older run'}
+                    >
+                      <Download size={13} strokeWidth={1.75} />
+                      .{fmt}
+                    </button>
+                  ))}
                   <button
                     className="btn btn-secondary"
                     style={{ padding: '6px 10px', fontSize: 12 }}
-                    onClick={() => handleDownloadArchived(r, 'cleaned')}
-                    disabled={!r.hasCleanedFile}
-                    title={r.hasCleanedFile ? 'Download cleaned dataset CSV' : 'Cleaned file not archived for this older run'}
-                  >
-                    <Download size={14} strokeWidth={1.75} />
-                    CSV
-                  </button>
-                  <button
-                    className="btn btn-secondary"
-                    style={{ padding: '6px 10px', fontSize: 12 }}
-                    onClick={() => handleDownloadArchived(r, 'report')}
+                    onClick={() => handleDownloadArchived(r, 'report', 'md')}
                     disabled={!r.hasReport}
                     title={r.hasReport ? 'Download this Markdown report' : 'Report not archived for this older run'}
                   >

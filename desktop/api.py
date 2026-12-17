@@ -230,7 +230,7 @@ class AutoCleanAPI:
         try:
             import webview
             result = self._window.create_file_dialog(
-                dialog_type=webview.OPEN_DIALOG,
+                dialog_type=webview.FileDialog.OPEN,
                 allow_multiple=False,
                 file_types=file_types,
             )
@@ -270,7 +270,7 @@ class AutoCleanAPI:
         try:
             import webview
             result = self._window.create_file_dialog(
-                dialog_type=webview.SAVE_DIALOG,
+                dialog_type=webview.FileDialog.SAVE,
                 save_filename=default_name,
                 file_types=filters,
             )
@@ -449,9 +449,23 @@ class AutoCleanAPI:
             log.error("Failed to load uploaded dataset bytes: %s", e, exc_info=True)
             return {"status": "error", "error": str(e)}
 
-    def get_dataset_preview(self, offset: int = 0, limit: int = 50, which: str = "original") -> dict:
+    def get_dataset_preview(
+        self,
+        offset: int = 0,
+        limit: int = 50,
+        which: str = "original",
+        run_id: str | None = None,
+    ) -> dict:
         """Returns paginated actual rows with their individual cell values."""
         df = self.session.cleaned_df if which == "cleaned" else self.session.original_df
+        if df is None and which == "cleaned" and run_id:
+            archived_csv = RUNS_DIR / str(run_id) / "cleaned.csv"
+            if archived_csv.exists():
+                try:
+                    df = pd.read_csv(archived_csv)
+                except Exception as e:
+                    log.warning("Failed to read archived preview for %s: %s", run_id, e)
+                    df = None
         if df is None:
             return {"columns": [], "rows": [], "total_rows": 0, "offset": offset, "limit": limit}
 
@@ -999,28 +1013,38 @@ class AutoCleanAPI:
         export_type: str = "cleaned",
         target_path: str | None = None,
         run_id: str | None = None,
+        file_format: str = "csv",
     ) -> dict:
         """
         Exports cleaned dataset, dropped rows, or markdown report to disk.
+        Supports 'csv', 'xlsx', and 'json' for tabular exports.
         When run_id is provided, exports the archived artifacts for that specific
         historical run rather than the active in-memory session.
         If target_path is not given, prompts user with native save dialog.
         """
         if run_id:
-            return self._export_archived_run(run_id=str(run_id), export_type=export_type, target_path=target_path)
+            return self._export_archived_run(
+                run_id=str(run_id),
+                export_type=export_type,
+                target_path=target_path,
+                file_format=file_format,
+            )
 
         if self.session.cleaned_df is None and export_type == "cleaned":
             raise ValueError("No cleaned dataset available to export.")
 
         stem = Path(self.session.file_path).stem if self.session.file_path else "dataset"
+        fmt = (file_format or "csv").lower().lstrip(".")
+        if fmt not in ("csv", "xlsx", "json"):
+            fmt = "csv"
 
         if export_type == "cleaned":
-            default_name = f"{stem}_cleaned.csv"
-            ext = "csv"
+            default_name = f"{stem}_cleaned.{fmt}"
+            ext = fmt
             df_to_save = self.session.cleaned_df
         elif export_type == "removed_rows":
-            default_name = f"{stem}_removed_rows.csv"
-            ext = "csv"
+            default_name = f"{stem}_removed_rows.{fmt}"
+            ext = fmt
             df_to_save = self.session.removed_rows
         elif export_type == "report":
             default_name = f"{stem}_report.md"
@@ -1053,9 +1077,13 @@ class AutoCleanAPI:
         }
 
     def _export_archived_run(
-        self, run_id: str, export_type: str = "cleaned", target_path: str | None = None
+        self,
+        run_id: str,
+        export_type: str = "cleaned",
+        target_path: str | None = None,
+        file_format: str = "csv",
     ) -> dict:
-        """Exports a cleaned dataset, removed rows CSV, or report from a specific archived run."""
+        """Exports a cleaned dataset, removed rows, or report from a specific archived run."""
         history = self._read_history_records()
         record = next((r for r in history if str(r.get("run_id") or r.get("id")) == run_id), None)
         if not record:
@@ -1063,10 +1091,13 @@ class AutoCleanAPI:
 
         run_dir = RUNS_DIR / str(record.get("run_id") or run_id)
         stem = Path(record.get("name") or "dataset").stem
+        fmt = (file_format or "csv").lower().lstrip(".")
+        if fmt not in ("csv", "xlsx", "json"):
+            fmt = "csv"
 
         artifact_map = {
-            "cleaned": (run_dir / "cleaned.csv", f"{stem}_cleaned.csv", "csv"),
-            "removed_rows": (run_dir / "removed_rows.csv", f"{stem}_removed_rows.csv", "csv"),
+            "cleaned": (run_dir / "cleaned.csv", f"{stem}_cleaned.{fmt}", fmt),
+            "removed_rows": (run_dir / "removed_rows.csv", f"{stem}_removed_rows.{fmt}", fmt),
             "report": (run_dir / "report.md", f"{stem}_report.md", "md"),
         }
         if export_type not in artifact_map:
@@ -1088,7 +1119,11 @@ class AutoCleanAPI:
         dest = Path(target_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if src_file.exists():
-            shutil.copy2(src_file, dest)
+            if export_type in ("cleaned", "removed_rows") and dest.suffix.lower() in (".xlsx", ".json"):
+                df_arch = pd.read_csv(src_file)
+                save_data(df_arch, str(dest))
+            else:
+                shutil.copy2(src_file, dest)
         else:
             dest.write_text(str(legacy_report), encoding="utf-8")
         return {
@@ -1292,3 +1327,33 @@ class AutoCleanAPI:
             "columns": [],
             "report_markdown": rec.get("report_summary") or "# AutoClean Report\nSummary only (older run).",
         })
+
+    def delete_history_run(self, run_id: str) -> dict:
+        """Deletes a single historical run record and its archived run folder."""
+        rid = str(run_id or "").strip()
+        if not rid:
+            return {"status": "error", "message": "Missing run ID."}
+        try:
+            history = self._read_history_records()
+            filtered = [r for r in history if str(r.get("run_id") or r.get("id")) != rid]
+            HISTORY_FILE.write_text(json.dumps(filtered, indent=2), encoding="utf-8")
+
+            run_dir = RUNS_DIR / rid
+            if run_dir.exists() and run_dir.is_dir():
+                shutil.rmtree(run_dir, ignore_errors=True)
+            return {"status": "success", "deleted_run_id": rid}
+        except Exception as e:
+            log.warning("Failed to delete history run %s: %s", rid, e)
+            return {"status": "error", "message": str(e)}
+
+    def clear_cleaning_history(self) -> dict:
+        """Clears all history records and removes archived run directories."""
+        try:
+            HISTORY_FILE.write_text("[]", encoding="utf-8")
+            if RUNS_DIR.exists():
+                shutil.rmtree(RUNS_DIR, ignore_errors=True)
+            RUNS_DIR.mkdir(parents=True, exist_ok=True)
+            return {"status": "success", "cleared": True}
+        except Exception as e:
+            log.warning("Failed to clear cleaning history: %s", e)
+            return {"status": "error", "message": str(e)}

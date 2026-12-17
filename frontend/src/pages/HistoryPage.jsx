@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Filter,
+  Trash2,
   X,
 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
@@ -20,12 +21,14 @@ const PAGE_SIZE = 10
 
 function HistoryPage() {
   const navigate = useNavigate()
-  const { historyRecords = [], exportFile, loadHistoryResults } = useDataset()
+  const { historyRecords = [], exportFile, loadHistoryResults, deleteHistoryItem, clearAllHistory } = useDataset()
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [page, setPage] = useState(1)
   const [notice, setNotice] = useState(null)
   const [reportModal, setReportModal] = useState(null)
+  const [confirmClearAll, setConfirmClearAll] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null)
 
   const handleViewReport = async (record) => {
     setNotice(null)
@@ -61,15 +64,48 @@ function HistoryPage() {
   const currentPage = Math.min(page, totalPages)
   const pageItems = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
 
-  const handleExportRun = async (record, exportType) => {
+  const handleExportRun = async (record, exportType, fileFormat = 'csv') => {
     setNotice(null)
     try {
-      const res = await exportFile(exportType, null, record.run_id || record.id)
+      const res = await exportFile(exportType, null, record.run_id || record.id, fileFormat)
       if (res?.status === 'success') {
         setNotice({ type: 'success', text: `Exported to: ${res.saved_path}` })
         setTimeout(() => setNotice(null), 5000)
       } else if (res?.status === 'error') {
         setNotice({ type: 'error', text: res.message || 'Export failed.' })
+      }
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  const handleDeleteRun = async (record) => {
+    const targetId = String(record.run_id || record.id)
+    setNotice(null)
+    try {
+      const res = await deleteHistoryItem(targetId)
+      setConfirmDeleteId(null)
+      if (res?.status === 'success') {
+        setNotice({ type: 'success', text: `Deleted run '${record.name}' and cleaned up archived files.` })
+        setTimeout(() => setNotice(null), 4000)
+      } else {
+        setNotice({ type: 'error', text: res?.message || 'Failed to delete run.' })
+      }
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    }
+  }
+
+  const handleClearAll = async () => {
+    setNotice(null)
+    try {
+      const res = await clearAllHistory()
+      setConfirmClearAll(false)
+      if (res?.status === 'success') {
+        setNotice({ type: 'success', text: 'Cleared all cleaning history and archived run folders.' })
+        setTimeout(() => setNotice(null), 4000)
+      } else {
+        setNotice({ type: 'error', text: res?.message || 'Failed to clear history.' })
       }
     } catch (err) {
       setNotice({ type: 'error', text: err.message })
@@ -132,6 +168,38 @@ function HistoryPage() {
             <option value="failed">Failed</option>
             <option value="processing">Processing</option>
           </select>
+
+          {historyRecords.length > 0 && !confirmClearAll && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setConfirmClearAll(true)}
+              style={{ color: 'var(--accent-red)' }}
+              title="Delete all history records and archived run folders"
+            >
+              <Trash2 size={14} strokeWidth={1.75} />
+              Clear History
+            </button>
+          )}
+          {confirmClearAll && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: 'var(--accent-red)', borderColor: 'var(--accent-red)' }}
+                onClick={handleClearAll}
+              >
+                Confirm Clear All
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setConfirmClearAll(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -224,22 +292,25 @@ function HistoryPage() {
                     </button>
                     <button
                       className="btn btn-ghost"
-                      onClick={() => handleExportRun(row, 'report')}
+                      onClick={() => handleExportRun(row, 'report', 'md')}
                       disabled={!row.has_report}
                       title={row.has_report ? 'Download Audit Report (.md)' : 'No report available for this run'}
                     >
                       <Download size={14} strokeWidth={1.75} />
                       <span style={{ fontSize: 11 }}>.md</span>
                     </button>
-                    <button
-                      className="btn btn-ghost"
-                      onClick={() => handleExportRun(row, 'cleaned')}
-                      disabled={!row.has_cleaned_file}
-                      title={row.has_cleaned_file ? 'Download Cleaned Dataset (.csv)' : 'Cleaned file not archived for older run'}
-                    >
-                      <Download size={14} strokeWidth={1.75} />
-                      <span style={{ fontSize: 11 }}>.csv</span>
-                    </button>
+                    {['csv', 'xlsx', 'json'].map((fmt) => (
+                      <button
+                        key={fmt}
+                        className="btn btn-ghost"
+                        onClick={() => handleExportRun(row, 'cleaned', fmt)}
+                        disabled={!row.has_cleaned_file}
+                        title={row.has_cleaned_file ? `Download Cleaned Dataset (.${fmt})` : 'Cleaned file not archived for older run'}
+                      >
+                        <Download size={13} strokeWidth={1.75} />
+                        <span style={{ fontSize: 11 }}>.{fmt}</span>
+                      </button>
+                    ))}
                     <button
                       className="btn btn-ghost"
                       onClick={() => handleViewResults(row)}
@@ -247,6 +318,35 @@ function HistoryPage() {
                     >
                       <Eye size={14} strokeWidth={1.75} />
                     </button>
+                    {confirmDeleteId === String(row.run_id || row.id) ? (
+                      <>
+                        <button
+                          className="btn btn-ghost"
+                          style={{ color: 'var(--accent-red)', fontSize: 11, fontWeight: 600 }}
+                          onClick={() => handleDeleteRun(row)}
+                          title="Confirm delete this run"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          className="btn btn-ghost"
+                          style={{ fontSize: 11 }}
+                          onClick={() => setConfirmDeleteId(null)}
+                          title="Cancel"
+                        >
+                          <X size={13} strokeWidth={1.75} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="btn btn-ghost"
+                        style={{ color: 'var(--accent-red)' }}
+                        onClick={() => setConfirmDeleteId(String(row.run_id || row.id))}
+                        title="Delete run and archived files"
+                      >
+                        <Trash2 size={14} strokeWidth={1.75} />
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -333,7 +433,7 @@ function HistoryPage() {
                 <button
                   className="btn btn-primary"
                   style={{ fontSize: 12, padding: '6px 12px' }}
-                  onClick={() => handleExportRun(reportModal.record, 'report')}
+                  onClick={() => handleExportRun(reportModal.record, 'report', 'md')}
                 >
                   <Download size={14} strokeWidth={1.75} />
                   Download .md

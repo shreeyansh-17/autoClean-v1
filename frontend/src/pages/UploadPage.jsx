@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Upload,
@@ -10,6 +10,8 @@ import {
   Table,
   Loader,
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { useDataset } from '../context/DatasetContext'
 import { openFileDialog, isPyWebView } from '../services/pywebview'
@@ -25,6 +27,7 @@ function UploadPage() {
     fileError,
     loadDatasetFile,
     loadDatasetUpload,
+    fetchDatasetPreview,
     cleaningOptions,
     setCleaningOptions,
     runProfiling,
@@ -35,7 +38,40 @@ function UploadPage() {
 
   const [isDragging, setIsDragging] = useState(false)
   const [actionError, setActionError] = useState(null)
+  const [previewOffset, setPreviewOffset] = useState(0)
+  const [previewLimit, setPreviewLimit] = useState(10)
+  const [pagedRows, setPagedRows] = useState(null)
+  const [pagedTotalRows, setPagedTotalRows] = useState(0)
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false)
   const fileInputRef = useRef(null)
+
+  useEffect(() => {
+    setPreviewOffset(0)
+    setPagedRows(null)
+    setPagedTotalRows(fileInfo?.row_count || 0)
+  }, [fileInfo?.name, fileInfo?.path, fileInfo?.row_count])
+
+  const loadPreviewPage = async (nextOffset, nextLimit) => {
+    setIsLoadingPreview(true)
+    try {
+      const res = await fetchDatasetPreview(nextOffset, nextLimit, 'original')
+      if (res && Array.isArray(res.rows)) {
+        setPagedRows(res.rows)
+        setPreviewOffset(res.offset ?? nextOffset)
+        setPreviewLimit(res.limit ?? nextLimit)
+        if (typeof res.total_rows === 'number') {
+          setPagedTotalRows(res.total_rows)
+        }
+      }
+    } catch (err) {
+      setActionError(err.message)
+    } finally {
+      setIsLoadingPreview(false)
+    }
+  }
+
+  const activePreviewRows = pagedRows ?? previewRows
+  const totalPreviewRows = pagedTotalRows || fileInfo?.row_count || activePreviewRows.length
 
   const { autoImpute, removeDuplicates, normalizeTypes, aiAssisted } = cleaningOptions
   const setOption = (key) => setCleaningOptions((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -200,31 +236,70 @@ function UploadPage() {
           </div>
 
           {/* Real Dataset Preview */}
-          {previewRows && previewRows.length > 0 && (
+          {activePreviewRows && activePreviewRows.length > 0 && (
             <div className={styles.previewSection}>
               <div className={styles.previewHeader}>
                 <div className={styles.previewTitle}>
                   <Table size={15} strokeWidth={1.75} />
-                  Dataset Preview (First {previewRows.length} Rows)
+                  Dataset Preview (Rows {previewOffset + 1}–{previewOffset + activePreviewRows.length} of {totalPreviewRows.toLocaleString()})
                 </div>
-                <span className="badge badge-purple">
-                  Showing {previewCols.length} of {columns.length} columns
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="badge badge-purple">
+                    Showing {previewCols.length} of {columns.length} columns
+                  </span>
+                  <select
+                    value={previewLimit}
+                    onChange={(e) => loadPreviewPage(0, Number(e.target.value))}
+                    disabled={isLoadingPreview}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: 6,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-elevated)',
+                      color: 'var(--text-primary)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <option value={10}>10 rows</option>
+                    <option value={25}>25 rows</option>
+                    <option value={50}>50 rows</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ padding: '4px 8px' }}
+                    disabled={isLoadingPreview || previewOffset <= 0}
+                    onClick={() => loadPreviewPage(Math.max(0, previewOffset - previewLimit), previewLimit)}
+                    title="Previous rows"
+                  >
+                    <ChevronLeft size={14} strokeWidth={1.75} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ padding: '4px 8px' }}
+                    disabled={isLoadingPreview || previewOffset + activePreviewRows.length >= totalPreviewRows}
+                    onClick={() => loadPreviewPage(previewOffset + activePreviewRows.length, previewLimit)}
+                    title="Next rows"
+                  >
+                    <ChevronRight size={14} strokeWidth={1.75} />
+                  </button>
+                </div>
               </div>
               <div className={styles.tableWrapper}>
                 <table className={styles.table}>
                   <thead>
                     <tr>
-                      <th style={{ width: 44 }}>#</th>
+                      <th style={{ width: 54 }}>#</th>
                       {previewCols.map((c) => (
                         <th key={c}>{c}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {previewRows.map((row, idx) => (
+                    {activePreviewRows.map((row, idx) => (
                       <tr key={row._row_id || idx}>
-                        <td style={{ color: 'var(--text-muted)' }}>{idx + 1}</td>
+                        <td style={{ color: 'var(--text-muted)' }}>{previewOffset + idx + 1}</td>
                         {previewCols.map((c) => {
                           const val = row[c]
                           const isNull = val === null || val === undefined || val === ''
